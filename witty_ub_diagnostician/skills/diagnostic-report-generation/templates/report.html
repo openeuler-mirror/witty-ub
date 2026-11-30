@@ -1113,10 +1113,14 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       <div class="hero-summary-label">EXECUTIVE DIAGNOSIS</div>
       <div class="hero-summary-text">{{ inc.one_line_conclusion }}</div>
     </div>
-    {% if label_matching is defined and label_matching.policy == 'numeric-units-classifier-cosine-fallback-v1' %}
-    <div class="hero-meta" data-label-policy="numeric-units-classifier-cosine-fallback-v1">
-      <span>分类依据：{% if label_matching.decision.method == 'all_context_classifier' %}合并特征分类器{% elif label_matching.decision.method == 'numeric_units_classifier' %}新增数值特征分类器{% elif label_matching.decision.method in ['misoperation_rule', 'user_usage_rule'] %}误操作故障规则{% else %}全特征余弦 K4 退化{% endif %}</span>
-      {% if label_matching.disagreement %}<span>分类器与参考投票结果不同，请结合现场证据核对。</span>{% endif %}
+    {% set report_matching = label_matching if label_matching is mapping else {} %}
+    {% set fault_matching = main_fault.label_matching if main_fault.label_matching is mapping else report_matching %}
+    {% set selection = fault_matching.get('fault_type_decision', {}) %}
+    {% set source_labels = {'draft': '现场诊断草稿', 'case_feature_consensus': '历史案例标签', 'matched_case': '历史案例标签', 'catalog_fallback': '字典兜底（待核实）', 'misoperation_rule': '误操作故障规则'} %}
+    {% if selection.method in source_labels or report_matching.policy == 'numeric-units-classifier-cosine-fallback-v1' %}
+    <div class="hero-meta"{% if report_matching.policy %} data-label-policy="{{ report_matching.policy }}"{% endif %}>
+      <span>分类依据：{% if selection.method in source_labels %}{{ source_labels[selection.method] }}{% elif report_matching.decision.method == 'all_context_classifier' %}合并特征分类器{% elif report_matching.decision.method == 'numeric_units_classifier' %}新增数值特征分类器{% elif report_matching.decision.method in ['misoperation_rule', 'user_usage_rule'] %}误操作故障规则{% else %}全特征余弦 K4 退化{% endif %}</span>
+      {% if report_matching.disagreement %}<span>分类器与参考投票结果不同，请结合现场证据核对。</span>{% endif %}
     </div>
     {% endif %}
     {{ m_fault_cards(main_conclusion, report_confidence, hero=true, overall=is_multi) }}

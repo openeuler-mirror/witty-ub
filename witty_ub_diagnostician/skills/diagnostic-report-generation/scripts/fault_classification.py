@@ -40,6 +40,16 @@ def taxonomy_error(domain, component, fault_type):
     return None
 
 
+def complete_classification(record):
+    """Return a full catalog path, if the record provides one."""
+    if not isinstance(record, dict):
+        return None
+    values = tuple(record.get(field) for field in CLASSIFICATION_FIELDS)
+    if all(isinstance(value, str) and value for value in values) and not taxonomy_error(*values):
+        return values
+    return None
+
+
 def classification_from_case_labels(component, fault_type):
     if not isinstance(component, str):
         return None, None, None

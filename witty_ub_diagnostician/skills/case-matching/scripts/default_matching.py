@@ -126,20 +126,20 @@ def mami_fuse(rows,mami_hit=False,mami_weight=0.):
 
 
 def rank_knowledge(query, references, cases, decision, excluded_sources=(), query_identities=()):
-    """Rank confirmed cases within the fault's final label using the same cosine view."""
-    label = decision['label']
-    if not label or not cases:
+    """Rank confirmed cases, optionally within the component selected by the model."""
+    if not cases or (decision is not None and not decision['label']):
         return []
-    second = decision.get('second_level_label') if decision['method'] == 'misoperation_rule' else None
-    eligible = [case for case in cases if case.get('status') == 'confirmed'
-                and case.get('label') == label
-                and (not second or case.get('second_level_label') == second)]
+    eligible = [case for case in cases if case.get('status') == 'confirmed' and case.get('label')]
+    if decision is not None:
+        second = decision.get('second_level_label') if decision['method'] == 'misoperation_rule' else None
+        eligible = [case for case in eligible if case['label'] == decision['label']
+                    and (not second or case.get('second_level_label') == second)]
     if not eligible:
         return []
     if references.get('schema_version') != cosine_matching.VERSION:
         references = {'schema_version': cosine_matching.VERSION, 'sources': [], 'cases': []}
     rows, _ = cosine_matching.rank(query, references, eligible, excluded_sources, query_identities,
-                                   labels=(label,), require_shared_evidence=True)
+                                   labels={case['label'] for case in eligible}, require_shared_evidence=True)
     return [row for row in rows if row['score_norm'] > 0]
 
 
@@ -184,7 +184,7 @@ def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_iden
 
 def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,references=None,
           query_identities=(),excluded_sources=(),allow_classifier=True,fallback_reason=None,assets_dir=None,
-          mami_hit=False,mami_weight=0.,knowledge_cases=None):
+          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False):
     baseline_matching.validate_profile(profile)
     # Pin both assets once per prediction; an atomic activation cannot mix bundles.
     if assets_dir is None:assets_dir=model_registry.active_directory() or ASSETS
@@ -260,13 +260,18 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     decision.update(policy=POLICY,fallback_used=not used_classifier)
     disagreement=bool(used_classifier and retrieval['label'] and
                       decision['label']!=retrieval['label'])
-    return {'policy':POLICY,'engine':POLICY,'decision':decision,'retrieval_decision':retrieval,'candidates':rows,
+    result = {'policy':POLICY,'engine':POLICY,'decision':decision,'retrieval_decision':retrieval,'candidates':rows,
         'knowledge_candidates':rank_knowledge(all_features,references,knowledge_cases,decision,
                                              excluded,query_identities),
         'fallback_used':decision['fallback_used'],'disagreement':disagreement,'excluded_source_ids':sorted(excluded),
         'feature_usage':{'classifier_view':classifier_view,'fallback_view':'all_context_v2',
             'numeric_feature_count':len(numeric),'cosine':coverage,'reference_error':reference_error,
             'context_source':context.get('provenance',{}).get('source')}}
+    if include_catalog_candidates:
+        result['catalog_candidates'] = rank_knowledge(
+            all_features, references, knowledge_cases, None, excluded, query_identities,
+        )
+    return result
 
 
 def match_report(payload,cases=None,log_dir=None,**kwargs):

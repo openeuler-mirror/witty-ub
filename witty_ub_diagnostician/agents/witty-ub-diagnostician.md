@@ -45,7 +45,7 @@
 
 ## 诊断原则
 
-新报告通过 `diagnostic-report-generation/scripts/generate_report.py`（或其 `--labels-only` 模式）生成一级故障标签和历史案例。默认由数值分类器判定，失效时使用全特征余弦 K4。报告中的历史案例由生成器按每条故障的最终一级标签筛选和排序。仅在用户明确指定模型时传 `--classifier-model`。K4 LOO 与分类器对照由 `scripts/fault_label_loo/` 维护，并复用同版观测向量和推理实现。
+新报告通过 `diagnostic-report-generation/scripts/generate_report.py`（或其 `--labels-only` 模式）生成完整故障分类。根据现场证据从报告 Skill 的 `log_label.json` 选择草稿分类。草稿缺少完整路径时，生成器使用匹配的历史案例标签。没有可用案例标签时，按生成器提示为该故障补选一条字典兜底路径再运行。数值分类器和全特征余弦 K4 用于找案例和提供定位线索。仅在用户明确指定模型时传 `--classifier-model`。K4 LOO 与分类器对照由 `scripts/fault_label_loo/` 维护，并复用同版观测向量和推理实现。
 
 1. **先检索经验库**：任何技术问题都应先用 experience-skill 检索本地知识库；
    涉及历史故障现象、既有根因、可复用处置方案时，再用 case-matching 检索结构化案例。
