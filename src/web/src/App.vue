@@ -1272,6 +1272,7 @@ let agentLocalMessageSequence = 0
 let agentRequestSequence = 0
 let agentEventStreamSequence = 0
 let agentSessionListSequence = 0
+let agentSessionAssetRecoverySequence = 0
 let agentMessageRefreshSequence = 0
 let agentMessageRevision = 0
 let agentHistoryEvents: MessageEvent<string>[] = []
@@ -2006,24 +2007,28 @@ const restoreAgentSessionAssetIndex = (sessions: OpenCodeSession[]) => {
   }
 }
 
-const recoverAgentSessionAssetIndex = async (sessions: OpenCodeSession[], sequence: number) => {
+const recoverAgentSessionAssetIndex = async (sessions: OpenCodeSession[]) => {
   // 旧会话可能既没有 metadata，也没有本地缓存；在列表中后台恢复，无需先打开会话。
+  const sequence = ++agentSessionAssetRecoverySequence
   const pending = sessions.filter(
     (session) => !session.parentID && !agentSessionAssetIndex.value[session.id],
   )
+  // 新建或删除单个会话时，仍可为留在列表中的旧会话恢复关联。
+  const canRecover = (sessionId: string) =>
+    !agentSessionAssetIndex.value[sessionId] &&
+    agentSessions.value.some((session) => session.id === sessionId && !session.parentID)
   let cursor = 0
   const recover = async () => {
-    while (sequence === agentSessionListSequence) {
+    while (sequence === agentSessionAssetRecoverySequence) {
       const session = pending[cursor++]
       if (!session) return
-      if (agentSessionAssetIndex.value[session.id]) continue
+      if (!canRecover(session.id)) continue
       try {
         const messages = await requestAgentApi<OpenCodeMessage[]>(
           `/session/${encodeURIComponent(session.id)}/message`,
         )
-        // 刷新列表、切换服务或删除会话后，丢弃旧请求，避免覆盖新的关联。
-        if (sequence !== agentSessionListSequence) return
-        if (agentSessionAssetIndex.value[session.id]) continue
+        if (sequence !== agentSessionAssetRecoverySequence) return
+        if (!canRecover(session.id)) continue
         const assetId = getAgentSessionAssetIdFromMessages(messages)
         if (!assetId) continue
         setAgentSessionAssetId(session.id, assetId)
@@ -2056,7 +2061,7 @@ const loadAgentSessions = async () => {
     agentSessions.value = sessions
     restoreAgentSessionAssetIndex(sessions)
     agentSessionStatuses.value = statuses
-    void recoverAgentSessionAssetIndex(sessions, sequence)
+    void recoverAgentSessionAssetIndex(sessions)
   } catch (error) {
     if (sequence !== agentSessionListSequence) return
     agentConnectionError.value = error instanceof Error ? error.message : '会话列表加载失败。'
@@ -2383,6 +2388,7 @@ const connectAgent = async (serverAddress: string, authHeader = '') => {
   agentApiBase.value = normalizeAgentServerAddress(serverAddress)
   agentAuthHeader.value = authHeader
   agentSessionListSequence += 1
+  agentSessionAssetRecoverySequence += 1
   agentSessions.value = []
   agentSessionDrafts.value = {}
   loadAgentSessionAssetIndex()
