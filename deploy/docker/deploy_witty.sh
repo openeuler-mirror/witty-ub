@@ -1124,33 +1124,54 @@ esac
 
 log_ok "Container ${CONTAINER_NAME} started"
 
-# 3.7 等待健康
+# 3.7 等待健康：starting 状态不设总超时（首次启动/大量内置数据导入可能超过 180s）；
+# unhealthy 可能是高负载下健康探针抖动，先给 180s 恢复窗口，持续不恢复才失败；
+# 容器退出/不存在立即失败。
 echo ""
 log_info "Waiting for witty-ub (${ROLE}) to become healthy ..."
-MAX_WAIT=180
+UNHEALTHY_GRACE=180
 WAITED=0
-while [ "$WAITED" -lt "$MAX_WAIT" ]; do
-    HEALTH=$(docker inspect --format='{{.State.Health.Status}}' "${CONTAINER_NAME}" 2>/dev/null || echo "starting")
-    if [ "$HEALTH" = "healthy" ]; then
-        break
-    fi
-    sleep 3
-    WAITED=$((WAITED + 3))
-    printf "  waiting... %3ds (health: %s)\r" "$WAITED" "$HEALTH"
-done
-echo ""
-
-if [ "$HEALTH" = "healthy" ]; then
-    log_ok "witty-ub (${ROLE}) is healthy!"
-else
-    log_error "witty-ub (${ROLE}) not healthy within ${MAX_WAIT}s (health: ${HEALTH})"
+UNHEALTHY_SINCE=""
+wait_failed() {
+    local reason="$1"
+    echo ""
+    log_error "witty-ub (${ROLE}) is not healthy: ${reason}"
     log_error "Container logs (last 20 lines):"
     docker logs --tail 20 "${CONTAINER_NAME}" 2>&1 | sed 's/^/    /' || true
     log_error "Application log /var/log/witty-ub/latency_server.log (last 20 lines):"
     docker exec "${CONTAINER_NAME}" tail -n 20 /var/log/witty-ub/latency_server.log 2>/dev/null |
         sed 's/^/    /' || true
     exit 1
-fi
+}
+while :; do
+    STATE=$(docker inspect --format='{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${CONTAINER_NAME}" 2>/dev/null) || \
+        wait_failed "container not found"
+    RUNNING="${STATE%%|*}"
+    HEALTH="${STATE#*|}"
+    [ -n "$HEALTH" ] || HEALTH="none"
+    if [ "$HEALTH" = "healthy" ]; then
+        break
+    fi
+    if [ "$RUNNING" != "running" ] || [ "$HEALTH" = "none" ]; then
+        wait_failed "state=${RUNNING}, health=${HEALTH}"
+    fi
+    if [ "$HEALTH" = "unhealthy" ]; then
+        if [ -z "$UNHEALTHY_SINCE" ]; then
+            UNHEALTHY_SINCE="$WAITED"
+            log_warn "health is unhealthy at ${WAITED}s; waiting up to ${UNHEALTHY_GRACE}s for recovery"
+        fi
+        if [ $((WAITED - UNHEALTHY_SINCE)) -ge "$UNHEALTHY_GRACE" ]; then
+            wait_failed "unhealthy for $((WAITED - UNHEALTHY_SINCE))s (state=${RUNNING})"
+        fi
+    else
+        UNHEALTHY_SINCE=""
+    fi
+    sleep 3
+    WAITED=$((WAITED + 3))
+    printf "  waiting... %3ds (health: %s)\r" "$WAITED" "$HEALTH"
+done
+echo ""
+log_ok "witty-ub (${ROLE}) is healthy!"
 
 # ---------- 逐链路自检与回退 ----------
 # 容器内链路走 docker exec 探 /health_check：200 且响应体含 "status" = 全通；503 = 应用在跑但连不上 PG；
