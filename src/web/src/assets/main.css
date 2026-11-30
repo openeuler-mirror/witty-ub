@@ -4384,6 +4384,10 @@ body.agent-panel-resizing-corner {
   overflow: visible;
 }
 
+.time-window-aggregate-frame {
+  grid-template-columns: max-content minmax(180px, 1fr) 136px;
+}
+
 .time-window-aggregate-frame .time-window-latency-scroll .aggregate-latency-body {
   overflow: clip;
 }
@@ -5027,6 +5031,32 @@ body.agent-panel-resizing-corner {
   --aggregate-scrollbar-height: 0px;
   overflow-x: hidden;
   grid-template-columns: 1fr max-content 136px;
+}
+
+.abnormal-trace-frame.latency-anomaly-frame {
+  grid-template-columns: minmax(600px, 1fr) max-content 136px;
+  overflow-x: auto;
+}
+
+.latency-trace-frame .latency-breakdown-header,
+.time-window-aggregate-frame .latency-breakdown-header {
+  height: auto;
+  padding-block: 0;
+}
+
+.latency-trace-frame .aggregate-body-row .monitor-wrap-cell {
+  flex-wrap: wrap;
+  align-content: center;
+}
+
+.latency-trace-frame .role-pods {
+  min-width: 0;
+}
+
+.latency-trace-frame .role-chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .abnormal-trace-frame.fault-trace-list {
@@ -6795,6 +6825,10 @@ body.agent-panel-resizing-corner {
 .aggregate-event-detail-drawer .aggregate-table-frame {
   max-height: none;
   overflow-y: visible;
+}
+
+.aggregate-event-detail-drawer .detail-abnormal-trace-wrapper {
+  overflow-x: auto;
 }
 
 .aggregate-event-detail-drawer .abnormal-trace-frame .aggregate-latency-body,
@@ -9702,15 +9736,11 @@ body.agent-panel-resizing-corner {
   padding-top: 16px;
   border-top: 1px dashed #cbd5e1;
 }
-/* 翻页列表：每页 10 行，帧高放宽以避免内部滚动；
-   时序分解栏按内容宽度（100px 总时延 + 400px 分解），
-   Trace 分析列占满剩余宽度，消除两者之间的空白；
-   中列横向滚动条高度归零（内容不超宽），避免滚动时表头下的白条，
-   左右列 margin-top 同步归零，三列保持对齐 */
+/* Top 列表保留时延和操作列的内容宽度，窄窗口由整张表横向滚动。 */
 .abnormal-trace-frame.fault-trace-list.top-slow-trace-frame {
   --aggregate-scrollbar-height: 0px;
   max-height: calc(53px + 10 * 59px);
-  grid-template-columns: max-content max-content minmax(0, 1fr);
+  grid-template-columns: max-content max-content minmax(max-content, 1fr);
 }
 
 /* 时序分解栏的横向滚动条 spacer 不再强制 1000px 最小宽度，
@@ -9719,18 +9749,9 @@ body.agent-panel-resizing-corner {
   min-width: 0;
 }
 
-/* 中列 header 与左右列保持 53px 水平对齐：
-   .aggregate-cell 的 padding 12px 覆盖了 .latency-breakdown-header 的 0，
-   且 flex 列向布局的 min-height 由内容撑开，导致中列 header 高出约 5px，
-   这里固定 height/min-height 为表头行高并裁掉溢出，保证三列表头底边对齐 */
-.top-slow-trace-frame
-  .fault-trace-scroll-grid.aggregate-table-header
-  .aggregate-cell {
-  height: calc(var(--aggregate-header-row-height) - 1px);
+/* 中列表头的网格底边占 1px。 */
+.top-slow-trace-frame .fault-trace-scroll-grid.aggregate-table-header .aggregate-cell {
   min-height: calc(var(--aggregate-header-row-height) - 1px);
-  padding-top: 0;
-  padding-bottom: 0;
-  overflow: hidden;
 }
 .role-faults {
   display: flex;

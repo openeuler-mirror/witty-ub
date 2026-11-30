@@ -3990,7 +3990,7 @@ const getDetailLatencyDataGridColumnWidths = () =>
   `${DETAIL_LATENCY_TOTAL_COLUMN_WIDTH}px ${DETAIL_LATENCY_BREAKDOWN_COLUMN_WIDTH}px`
 
 const getDetailLatencyTraceFrameGridColumnWidths = () =>
-  `minmax(0, 1fr) ${DETAIL_LATENCY_TOTAL_COLUMN_WIDTH + DETAIL_LATENCY_BREAKDOWN_COLUMN_WIDTH}px max-content`
+  `minmax(${DETAIL_TRACE_POD_COLUMN_MIN_WIDTH}px, 1fr) ${DETAIL_LATENCY_TOTAL_COLUMN_WIDTH + DETAIL_LATENCY_BREAKDOWN_COLUMN_WIDTH}px max-content`
 
 const getLatencyDataGridColumnWidths = () => {
   return `${traceListColumnWidths.latencyData[0] || 55}px ${traceListColumnWidths.latencyData[1] || 180}px`
@@ -4531,7 +4531,7 @@ const faultTraceEventsError = computed(
   () => faultTraceEventsErrorMap[selectedFaultScale.value] ?? '',
 )
 
-const abnormalTraceTableRef = ref<HTMLDivElement | null>(null)
+const timeWindowTableRef = ref<HTMLDivElement | null>(null)
 const detailAbnormalTraceTableRef = ref<HTMLDivElement | null>(null)
 const faultTraceTableRef = ref<HTMLDivElement | null>(null)
 const faultDetailTraceTableRef = ref<HTMLDivElement | null>(null)
@@ -4564,7 +4564,11 @@ const syncDetailLatencyLeftScroll = (event: Event) => {
   })
 }
 
-const syncSplitTableRowHeights = (table: HTMLDivElement | null, scrollRowSelector: string) => {
+const syncSplitTableRowHeights = (
+  table: HTMLDivElement | null,
+  scrollRowSelector: string,
+  sizeProperty: 'height' | 'min-height' = 'height',
+) => {
   if (!table) return
 
   const scrollRows = table.querySelectorAll<HTMLElement>(scrollRowSelector)
@@ -4572,82 +4576,39 @@ const syncSplitTableRowHeights = (table: HTMLDivElement | null, scrollRowSelecto
   const actionRows = table.querySelectorAll<HTMLElement>(
     '.aggregate-fixed-actions .aggregate-body-row',
   )
-
-  scrollRows.forEach((scrollRow, index) => {
-    const rows = [scrollRow, fixedRows[index], actionRows[index]].filter(
+  const rowGroups = Array.from(scrollRows, (scrollRow, index) =>
+    [scrollRow, fixedRows[index], actionRows[index]].filter(
       (row): row is HTMLElement => Boolean(row),
-    )
+    ),
+  )
 
-    // Clear the previous synchronized value first so content changes can also shrink a row.
-    rows.forEach((row) => row.style.removeProperty('height'))
-    const height = Math.max(...rows.map((row) => row.getBoundingClientRect().height))
-    rows.forEach((row) => (row.style.height = `${height}px`))
+  // 清除旧值后统一测量，避免逐行触发重排，并让内容减少时行高也能回落。
+  for (const rows of rowGroups) {
+    for (const row of rows) row.style.removeProperty(sizeProperty)
+  }
+  const heights = rowGroups.map((rows) =>
+    Math.max(...rows.map((row) => row.getBoundingClientRect().height)),
+  )
+  rowGroups.forEach((rows, index) => {
+    for (const row of rows) row.style.setProperty(sizeProperty, `${heights[index]}px`)
   })
 }
 
-const syncLatencyTraceRowHeights = () => {
-  nextTick(() => {
-    syncSplitTableRowHeights(
-      latencyTraceTableRef.value,
-      '.abnormal-latency-grid.aggregate-body-row',
-    )
-  })
-}
+let latencyTableLayoutFrame: number | null = null
 
-const syncTopSlowTraceRowHeights = () => {
-  nextTick(() => {
-    syncSplitTableRowHeights(
+const scheduleLatencyTableLayout = () => {
+  if (latencyTableLayoutFrame !== null) return
+
+  latencyTableLayoutFrame = requestAnimationFrame(() => {
+    latencyTableLayoutFrame = null
+    for (const table of [
       topSlowTraceTableRef.value,
-      '.fault-trace-scroll-grid.aggregate-body-row',
-    )
-  })
-}
-
-const syncDetailLatencyTraceRowHeights = () => {
-  nextTick(() => {
-    syncSplitTableRowHeights(
+      timeWindowTableRef.value,
+      latencyTraceTableRef.value,
       detailAbnormalTraceTableRef.value,
-      '.abnormal-latency-grid.aggregate-body-row',
-    )
-  })
-}
-
-const syncAbnormalTraceRowHeights = () => {
-  nextTick(() => {
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        if (!abnormalTraceTableRef.value) return
-
-        const scrollBody = abnormalTraceTableRef.value.querySelector('.aggregate-latency-body')
-        const fixedLeft = abnormalTraceTableRef.value.querySelector('.aggregate-fixed-left')
-        const fixedActions = abnormalTraceTableRef.value.querySelector('.aggregate-fixed-actions')
-
-        if (!scrollBody || !fixedLeft || !fixedActions) return
-
-        const scrollRows = scrollBody.querySelectorAll('.abnormal-latency-grid.aggregate-body-row')
-        const fixedRows = fixedLeft.querySelectorAll('.abnormal-left-grid.aggregate-body-row')
-        const actionRows = fixedActions.querySelectorAll('.aggregate-cell.aggregate-body-row')
-
-        const count = Math.max(scrollRows.length, fixedRows.length, actionRows.length)
-        for (let index = 0; index < count; index++) {
-          const scrollRow = scrollRows[index] as HTMLElement | undefined
-          const fixedRow = fixedRows[index] as HTMLElement | undefined
-          const actionRow = actionRows[index] as HTMLElement | undefined
-
-          const heights: number[] = []
-          if (scrollRow) heights.push(scrollRow.getBoundingClientRect().height)
-          if (fixedRow) heights.push(fixedRow.getBoundingClientRect().height)
-          if (actionRow) heights.push(actionRow.getBoundingClientRect().height)
-
-          if (heights.length > 0) {
-            const maxHeight = Math.max(...heights, 59)
-            if (scrollRow) scrollRow.style.height = `${maxHeight}px`
-            if (fixedRow) fixedRow.style.height = `${maxHeight}px`
-            if (actionRow) actionRow.style.height = `${maxHeight}px`
-          }
-        }
-      }, 50)
-    })
+    ]) {
+      syncSplitTableRowHeights(table, '.aggregate-latency-body .aggregate-body-row', 'min-height')
+    }
   })
 }
 
@@ -4688,85 +4649,6 @@ watch(
   },
   { immediate: true },
 )
-
-watch(
-  abnormalTraceRows,
-  () => {
-    syncAbnormalTraceRowHeights()
-  },
-  { immediate: true },
-)
-
-const syncDetailAbnormalTraceRowHeights = () => {
-  nextTick(() => {
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        if (!detailAbnormalTraceTableRef.value) return
-
-        const scrollBody =
-          detailAbnormalTraceTableRef.value.querySelector('.aggregate-latency-body')
-        const fixedLeft = detailAbnormalTraceTableRef.value.querySelector('.aggregate-fixed-left')
-        const fixedActions = detailAbnormalTraceTableRef.value.querySelector(
-          '.aggregate-fixed-actions',
-        )
-
-        if (!scrollBody || !fixedLeft || !fixedActions) return
-
-        const scrollRows = scrollBody.querySelectorAll('.abnormal-latency-grid.aggregate-body-row')
-        const fixedRows = fixedLeft.querySelectorAll('.abnormal-left-grid.aggregate-body-row')
-        const actionRows = fixedActions.querySelectorAll('.aggregate-cell.aggregate-body-row')
-
-        const count = Math.max(scrollRows.length, fixedRows.length, actionRows.length)
-        for (let index = 0; index < count; index++) {
-          const scrollRow = scrollRows[index] as HTMLElement | undefined
-          const fixedRow = fixedRows[index] as HTMLElement | undefined
-          const actionRow = actionRows[index] as HTMLElement | undefined
-
-          const heights: number[] = []
-          if (scrollRow) heights.push(scrollRow.getBoundingClientRect().height)
-          if (fixedRow) heights.push(fixedRow.getBoundingClientRect().height)
-          if (actionRow) heights.push(actionRow.getBoundingClientRect().height)
-
-          if (heights.length > 0) {
-            const maxHeight = Math.max(...heights, 59)
-            if (scrollRow) scrollRow.style.height = `${maxHeight}px`
-            if (fixedRow) fixedRow.style.height = `${maxHeight}px`
-            if (actionRow) actionRow.style.height = `${maxHeight}px`
-          }
-        }
-      }, 50)
-    })
-  })
-}
-
-onUpdated(() => {
-  if (activeAggregateTab.value === 'trace') {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (!latencyTraceTableRef.value) return
-        const scrollBody = latencyTraceTableRef.value.querySelector('.aggregate-latency-body')
-        const fixedLeft = latencyTraceTableRef.value.querySelector('.aggregate-fixed-left')
-        if (!scrollBody || !fixedLeft) return
-        const scrollRows = scrollBody.querySelectorAll('.abnormal-latency-grid.aggregate-body-row')
-        const fixedRows = fixedLeft.querySelectorAll('.abnormal-left-grid.aggregate-body-row')
-        if (scrollRows.length === 0 || fixedRows.length === 0) return
-        scrollRows.forEach((scrollRow, index) => {
-          const scrollHeight = scrollRow.getBoundingClientRect().height
-          const fixedRow = fixedRows[index] as HTMLElement | undefined
-          if (!fixedRow) return
-          const fixedHeight = fixedRow.getBoundingClientRect().height
-          const maxHeight = Math.max(scrollHeight, fixedHeight)
-          if (scrollHeight < maxHeight) {
-            ;(scrollRow as HTMLElement).style.height = `${maxHeight}px`
-          }
-          if (fixedHeight < maxHeight) {
-            fixedRow.style.height = `${maxHeight}px`
-          }
-        })
-      })
-    })
-  }
-})
 
 type GlobalFilterState = {
   startTime: string
@@ -7537,9 +7419,7 @@ const resizeLatencyCharts = () => {
   resizeBrpcFaultTimelineChart()
   resizeBrpcEventDetailTimelineChart()
   brpcThreadFailureGraphInstance?.resize()
-  syncTopSlowTraceRowHeights()
-  syncLatencyTraceRowHeights()
-  syncDetailLatencyTraceRowHeights()
+  scheduleLatencyTableLayout()
   syncFaultTraceRowHeights()
   syncFaultDetailTraceRowHeights()
 }
@@ -8061,11 +7941,6 @@ const normalizeTraceOperation = (operation: string) => {
   return '-'
 }
 
-const getTraceRowHeight = (podIpHtml: string) => {
-  const lineCount = Math.max(1, podIpHtml.split(/<br\s*\/?\s*>/i).length)
-  return `${Math.max(59, 24 + lineCount * 20)}px`
-}
-
 // 表格中 Pod 标签渲染：结合行级 pod_role 聚合，为每个 Pod 标记角色颜色
 const ROLE_CHIP_LABELS: Record<string, string> = {
   client: 'Client',
@@ -8309,14 +8184,6 @@ const detailParseResultRows = computed<ParseResultTableRow[]>(() =>
       raw: result,
     }
   }),
-)
-
-watch(
-  detailParseResultRows,
-  () => {
-    syncDetailAbnormalTraceRowHeights()
-  },
-  { immediate: true },
 )
 
 const detailParseResultsPageCount = computed(() =>
@@ -8877,45 +8744,6 @@ const matchesAbnormalTraceFilters = (row: AbnormalTraceRow) => {
 const getFilteredAbnormalTraceRows = () => {
   return abnormalTraceRows.value.filter(matchesAbnormalTraceFilters)
 }
-
-watch(
-  () => [
-    activeAggregateTab.value,
-    ...getFilteredAbnormalTraceRows().map((row) => `${row.id}:${row.podIp}`),
-    ...traceListColumnWidths.latencyLeft,
-    ...traceListColumnWidths.latencyData,
-  ],
-  () => {
-    if (activeAggregateTab.value === 'trace') syncLatencyTraceRowHeights()
-  },
-  { immediate: true },
-)
-
-watch(
-  () => [
-    topSlowTracePage.value,
-    ...paginatedTopSlowTraceRows.value.map(
-      (row) => `${row.id}:${row.time}:${row.traceId}:${row.clusterName}:${row.host}`,
-    ),
-    ...traceListColumnWidths.slowTraceLeft,
-    ...traceListColumnWidths.slowTraceData,
-  ],
-  syncTopSlowTraceRowHeights,
-  { immediate: true },
-)
-
-watch(
-  () => [
-    selectedAggregatedEvent.value?.id ?? '',
-    ...detailParseResultRows.value.map((row) => `${row.id}:${row.podIp}`),
-    ...traceListColumnWidths.latencyLeft,
-    ...traceListColumnWidths.latencyData,
-  ],
-  () => {
-    if (selectedAggregatedEvent.value) syncDetailLatencyTraceRowHeights()
-  },
-  { immediate: true },
-)
 
 const fetchAccessFailureModeIdsByTrace = async (traceIds: string[], assetId: string) => {
   const accessFailureModeIdsByTrace = new Map<string, Set<string>>()
@@ -11033,7 +10861,6 @@ const loadAbnormalTraces = async (pageNum = abnormalTracesPage.value) => {
     if (selectedAssetId.value === assetId) {
       isAbnormalTracesLoadingMap[scale] = false
       abnormalTraceSort.releaseSortLock()
-      syncAbnormalTraceRowHeights()
     }
   }
 }
@@ -15854,13 +15681,13 @@ onMounted(() => {
 })
 
 onUpdated(() => {
-  syncAbnormalTraceRowHeights()
-  syncDetailAbnormalTraceRowHeights()
+  scheduleLatencyTableLayout()
   updateDetailLatencyLeftOverflow()
 })
 
 onBeforeUnmount(() => {
   if (serviceHealthTimer !== null) window.clearInterval(serviceHealthTimer)
+  if (latencyTableLayoutFrame !== null) window.cancelAnimationFrame(latencyTableLayoutFrame)
   stopLogFilesPolling()
   stopAgentPanelResize()
   closeAgentEventStream()
@@ -16614,7 +16441,7 @@ onBeforeUnmount(() => {
               >
                 <div
                   ref="topSlowTraceTableRef"
-                  class="aggregate-table-frame abnormal-trace-frame fault-trace-list top-slow-trace-frame"
+                  class="aggregate-table-frame abnormal-trace-frame fault-trace-list latency-trace-frame top-slow-trace-frame"
                 >
                   <div class="aggregate-fixed-left">
                     <div
@@ -16662,7 +16489,6 @@ onBeforeUnmount(() => {
                         }"
                         :style="{
                           gridTemplateColumns: getSlowTraceLeftGridColumnWidths(),
-                          height: getTraceRowHeight(row.podIp),
                         }"
                         @mouseenter="hoveredSlowTraceRowKey = `${row.id}:${row.traceId}`"
                         @mouseleave="hoveredSlowTraceRowKey = ''"
@@ -16750,7 +16576,6 @@ onBeforeUnmount(() => {
                           }"
                           :style="{
                             gridTemplateColumns: getSlowTraceDataGridColumnWidths(),
-                            height: getTraceRowHeight(row.podIp),
                           }"
                           @mouseenter="hoveredSlowTraceRowKey = `${row.id}:${row.traceId}`"
                           @mouseleave="hoveredSlowTraceRowKey = ''"
@@ -16790,7 +16615,6 @@ onBeforeUnmount(() => {
                           'shared-row-hover':
                             hoveredSlowTraceRowKey === `${row.id}:${row.traceId}`,
                         }"
-                        :style="{ height: getTraceRowHeight(row.podIp) }"
                         @mouseenter="hoveredSlowTraceRowKey = `${row.id}:${row.traceId}`"
                         @mouseleave="hoveredSlowTraceRowKey = ''"
                       >
@@ -16933,7 +16757,10 @@ onBeforeUnmount(() => {
                     timeWindowAggregatedEvents.length > 0
                   "
                 >
-                  <div class="aggregate-table-frame time-window-aggregate-frame">
+                  <div
+                    ref="timeWindowTableRef"
+                    class="aggregate-table-frame time-window-aggregate-frame"
+                  >
                     <div class="aggregate-fixed-left">
                       <div class="aggregate-left-grid aggregate-table-header">
                         <div class="aggregate-cell fault-expand-cell"></div>
@@ -17563,7 +17390,10 @@ onBeforeUnmount(() => {
                     getFilteredAbnormalTraceRows().length === 0,
                 }"
               >
-                <div ref="latencyTraceTableRef" class="aggregate-table-frame abnormal-trace-frame">
+                <div
+                  ref="latencyTraceTableRef"
+                  class="aggregate-table-frame abnormal-trace-frame latency-trace-frame latency-anomaly-frame"
+                >
                   <div class="aggregate-fixed-left">
                     <div
                       class="abnormal-left-grid latency-anomaly-left-grid aggregate-table-header"
@@ -17623,7 +17453,6 @@ onBeforeUnmount(() => {
                         }"
                         :style="{
                           gridTemplateColumns: getLatencyLeftGridColumnWidths(),
-                          height: getTraceRowHeight(row.podIp),
                         }"
                         @mouseenter="hoveredLatencyTraceRowKey = `${row.id}:${row.traceId}`"
                         @mouseleave="hoveredLatencyTraceRowKey = ''"
@@ -17745,7 +17574,6 @@ onBeforeUnmount(() => {
                           }"
                           :style="{
                             gridTemplateColumns: getLatencyDataGridColumnWidths(),
-                            height: getTraceRowHeight(row.podIp),
                           }"
                           @mouseenter="hoveredLatencyTraceRowKey = `${row.id}:${row.traceId}`"
                           @mouseleave="hoveredLatencyTraceRowKey = ''"
@@ -17791,7 +17619,6 @@ onBeforeUnmount(() => {
                           'shared-row-hover':
                             hoveredLatencyTraceRowKey === `${row.id}:${row.traceId}`,
                         }"
-                        :style="{ height: getTraceRowHeight(row.podIp) }"
                         @mouseenter="hoveredLatencyTraceRowKey = `${row.id}:${row.traceId}`"
                         @mouseleave="hoveredLatencyTraceRowKey = ''"
                       >
@@ -21806,7 +21633,7 @@ onBeforeUnmount(() => {
             >
               <div
                 ref="detailAbnormalTraceTableRef"
-                class="aggregate-table-frame abnormal-trace-frame detail-abnormal-trace-frame"
+                class="aggregate-table-frame abnormal-trace-frame latency-trace-frame detail-abnormal-trace-frame"
                 :class="{
                   'detail-abnormal-trace-left-overflow': isDetailLatencyLeftOverflowing,
                 }"
@@ -21856,10 +21683,7 @@ onBeforeUnmount(() => {
                         v-for="row in detailParseResultRows"
                         :key="`${row.id}-fixed`"
                         class="abnormal-left-grid latency-anomaly-left-grid aggregate-body-row"
-                        :style="{
-                          ...getDetailLatencyLeftGridStyle(),
-                          height: getTraceRowHeight(row.podIp),
-                        }"
+                        :style="getDetailLatencyLeftGridStyle()"
                       >
                         <div class="aggregate-cell monitor-wrap-cell">
                           <span
@@ -21963,7 +21787,6 @@ onBeforeUnmount(() => {
                         class="abnormal-latency-grid aggregate-body-row"
                         :style="{
                           gridTemplateColumns: getDetailLatencyDataGridColumnWidths(),
-                          height: getTraceRowHeight(row.podIp),
                         }"
                       >
                         <div class="aggregate-cell">
@@ -22004,7 +21827,6 @@ onBeforeUnmount(() => {
                       v-for="row in detailParseResultRows"
                       :key="`${row.id}-action`"
                       class="aggregate-cell action-cell trace-analysis-actions aggregate-body-row"
-                      :style="{ height: getTraceRowHeight(row.podIp) }"
                     >
                       <button
                         class="metric-action-btn detail-action-btn"
