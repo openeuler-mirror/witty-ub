@@ -10299,8 +10299,9 @@ const loadDetailParseResults = async (
     )
 
     if (selectedAssetId.value === assetId && selectedAggregatedEvent.value?.id === row.id) {
-      const pageResults = result.log_parse_results ?? []
-      detailParseResults.value = pageResults
+      detailParseResults.value = result.log_parse_results ?? []
+      // Vue wraps the array in a proxy, so capture its identity from the ref.
+      const pageResults = detailParseResults.value
       detailParseResultsTotal.value = result.total ?? pageResults.length
       detailParseResultsPage.value = pageNum
 
