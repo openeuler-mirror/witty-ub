@@ -18,16 +18,16 @@ allowed-tools: >
 
 # 诊断报告生成 (Diagnostic Report Generation)
 
-新诊断报告必须通过 `scripts/generate_report.py`：先用 case-matching 的
-[数值分类器与余弦 K4 默认方案](../case-matching/references/DEFAULT_LABEL_POLICY.md)生成故障分类，
-再调用原渲染器。默认无需额外参数即加载 skill 内的新增数值特征（统一单位）分类器，
-同时计算全特征余弦 K4 参照；数值不可用、模型不可用或逐故障归属时使用余弦 K4 退化。
-Agent 准备观测与诊断数据，并根据现场证据填写已定位的故障组件和类型。报告级及逐故障策略、模型 ID、观测哈希、退化原因写入 `label_matching`。
+新诊断报告通过 `scripts/generate_report.py` 写出选定的完整故障分类，再调用渲染器。
+Agent 准备观测与诊断数据，按现场证据在分类字典中选择草稿路径。生成器优先使用适用的草稿，
+其次使用匹配历史案例中的完整标签，最后才使用 Agent 按证据补填的字典兜底路径。
+[数值分类器与余弦 K4](../case-matching/references/DEFAULT_LABEL_POLICY.md)用于历史案例匹配及定位线索。
+报告级及逐故障策略、模型 ID、观测哈希、退化原因写入 `label_matching`。
 单故障采用报告级预测；多故障保留总体预测，各故障以自身观测走余弦退化，不把一个全局预测复制给全部故障。
 `--log-dir` 提供现场原始日志。默认用已发布或内置的带标签参考库辅助判定。
 配置 `WITTY_API_BASE` 时自动跨库读取已确认案例用于报告展示。`--api-base` 显式指定时，标签退化投票使用库中已完成验证的案例。
 `--cases` 提供离线候选信封，只有标记 `status: confirmed` 的案例可进入报告。
-分类字段不进入查询特征。故障类型可由 Agent 按现场证据填写，也可由已确认案例的特征匹配补全。
+分类字段不进入查询特征。生成器按每条故障记录最终分类的来源。
 
 已有报告用于匹配时，按[观测导出](references/EVIDENCE_EXPORT.md)生成基线、
 `.structured.json`、`.raw.json`，不重生成报告、不改 GT。
@@ -77,6 +77,12 @@ python3 generate_report.py /tmp/report_data.json /tmp/report_labelled.json --lab
   --cases /path/cases.json --log-dir /path/raw_logs
 python3 render_report.py /tmp/report_labelled.json --validate-only
 ```
+
+如果生成器提示具体故障缺少完整分类，读取提示中的中间 JSON，结合该故障的根因、日志、
+错误码、已定位组件和匹配记录，从 `references/log_label.json` 选出最贴近现场证据的一条。
+在原稿对应 `faults[]` 项添加 `classification_fallback`（与 `conclusion` 同级），填写该条记录的
+`domain`、`component`、`type`，并用 `reason` 简述选择依据。然后重跑上述分类和校验命令。
+兜底分类作为待核实判断记录。保留原有诊断证据、故障状态和置信度。只交付分类和校验都成功的产物。
 
 该模式与正式渲染调用同一个校验函数，但**不加载 Jinja2/模板、不写 HTML 或侧车、
 不清理报告目录**。退出码 `0` 才表示 JSON 满足当前渲染契约；退出码 `2` 时按错误修正
@@ -154,7 +160,7 @@ F01 档案，但**新生成的报告一律禁止使用扁平结构**：单故障
 | 解决方案 | `solution.short_term[]`、`solution.long_term[]`、`solution.verification[]`（每项为渲染文本） | `solution.steps[]{step,action,expected,risk}`、`solution.conclusion` |
 | 知识库匹配 | `knowledge_matches[]{id,rank,stars,match_logic,symptom,root_cause,solution}` | `knowledge_matches[]{title,summary,confidence}` |
 | 时延阶段 | `latency.stages[]{name,p50,p90,p99,baseline,ratio,share,status,detail}` | `latency.stages[]{p50,p90,max,share_pct}`（p99 自动从 max/p90 兜底） |
-| 结论 | `conclusion{domain,component,type,affected_scope_pct,affected_scope_desc,confidence,key_findings}` | 缺省字段由渲染器补 `null`/`[]` |
+| 结论 | `conclusion{domain,component,type,affected_scope_pct,affected_scope_desc,confidence,key_findings}` | 历史报告兼容空分类 |
 
 > 关键纪律：`root_cause` 提供对象时 `reasoning_chain[]{step_label,title,...}` 或
 > `confirmed_root_cause` 至少一项有效；`propagation` 提供对象时 `chain[]` 每节点至少
@@ -171,8 +177,8 @@ F01 档案，但**新生成的报告一律禁止使用扁平结构**：单故障
 
 `faults[].conclusion` 的 `domain`（故障域）、`component`（故障组件）、
 `type`（故障类型）分别取自只读参考 [log_label.json](references/log_label.json)
-同一条记录中的三个字段。三个字段始终存在，无法确定的层级
-及其下层填 `null`。例如 Worker 进程退出的路径为 `软件` → `Worker故障` →
+同一条记录。最终报告的三个字段都必须是非空字符串。草稿中证据不足的层级可暂填 `null`。
+例如 Worker 进程退出的路径为 `软件` → `Worker故障` →
 `Worker故障-进程退出`。影响范围继续使用 `affected_scope_pct`、`affected_scope_desc`，
 多故障事件使用 `incident_summary.overall_impact`。事件摘要的分类取自 `primary_fault_id`
 指定的主故障，综合置信度仍使用 `incident_summary.confidence`。
@@ -180,11 +186,13 @@ F01 档案，但**新生成的报告一律禁止使用扁平结构**：单故障
 - **误操作故障规则优先**。故障证据中的 `evidence_traces[].status_code` 或
   `error.code_distribution.items[].code` 命中 `1、3、9、12、17、28、2000、2001、2004、2006、3000、3001、3002、3004、3006、3007、3009`
   任一码时，生成 `用户` → `业务故障` → `误操作故障-KVCache使用问题`，历史案例也按此类召回。
-- 先按原有策略选取组件，故障域取字典中该组件所属的域。故障类型沿用原二级选择规则，
-  优先保留本次选中组件下的有效草稿类型，并记录明确的案例建议。自动补全要求同组件下
-  至少两个独立来源的已确认案例共享本故障的 `failure_mode_id`，且支持同一有效类型。
-  类型冲突或证据不足时填 `null`。策略未选出可映射分类时，三个字段均填 `null`。
-  `label_matching.fault_type_decision` 记录类型判定来源。
+- **草稿优先**。Agent 根据当前故障证据填写字典中的一条完整路径。生成器校验三项是否来自
+  同一条记录，采用有效草稿并记录匹配到的案例建议。模型没有选出组件时仍可采用有效草稿。
+- **其次使用历史案例**。草稿未提供有效完整路径时，采用匹配的已确认案例中的完整字典路径。
+  优先采用共享 `failure_mode_id` 的独立来源共识，其次采用排序最高且有完整合法标签的匹配案例。
+- **最后按字典兜底**。草稿和匹配案例都未给出完整路径时，Agent 结合现场证据选择最贴近的
+  字典记录，在原稿对应故障的 `classification_fallback` 中填写三项。生成器校验后才输出最终报告。
+  `label_matching.fault_type_decision` 记录所采用的分类路径及来源。
 - HTML 卡片展示故障域、故障组件、影响范围和置信度。故障类型保存在报告 JSON 中。
 - 多故障逐条分类。主故障的分类用于报告摘要，个别故障的置信度来自其自身诊断。
 

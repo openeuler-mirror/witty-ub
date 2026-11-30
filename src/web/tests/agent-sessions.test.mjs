@@ -540,6 +540,36 @@ test('资产库恢复限制历史请求并发，不阻塞会话列表展示', as
   assert.equal(Object.keys(api.agentSessionAssetIndex.value).length, 9)
 })
 
+for (const action of ['新建', '删除']) {
+  test(`${action}会话后，其他旧会话的资产库名称仍在列表中自动恢复`, async () => {
+    const { api, assets, histories, deferred, requests } = setup()
+    assets.value = [{ id: 'kb-a', name: '资产库 A' }]
+    let releaseHistory
+    deferred.set('/session/a/message', new Promise((resolve) => { releaseHistory = resolve }))
+
+    try {
+      await api.connectAgent('')
+      assert.equal(api.getAgentSessionAssetName('a'), '未知资产库')
+      if (action === '新建') {
+        api.agentChatInput.value = '新诊断'
+        await api.sendAgentMessage()
+        assert.match(api.agentSessionId.value, /^created-/)
+      } else {
+        api.showAgentSessionDialog('delete', { id: 'b' })
+        await api.submitAgentSessionDialog()
+        assert.ok(!api.agentSessions.value.some((session) => session.id === 'b'))
+      }
+
+      releaseHistory(histories.a)
+      await flush()
+      assert.equal(api.getAgentSessionAssetName('a'), '资产库 A')
+      assert.equal(requests.filter((request) => request.path === '/session/a/message').length, 1)
+    } finally {
+      api.closeAgentEventStream()
+    }
+  })
+}
+
 test('刷新、切换服务、删除或更新关联后，不应用迟到的资产库恢复结果', async () => {
   for (const action of ['refresh', 'server', 'delete', 'update']) {
     const { api, sessions, histories, deferred, requests } = setup()

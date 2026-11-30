@@ -28,6 +28,7 @@ from test_render_report_cli import report_data
 
 SIGNAL='client_sdk|access_recorder.cpp|general|totalus|us|mean'
 KEY='mined2:numeric_units:'+SIGNAL
+HARDWARE_CLASSIFICATION = {'domain': '硬件', 'component': '硬件故障', 'type': '网卡故障-时延高'}
 
 
 def fixtures():
@@ -57,7 +58,8 @@ class DefaultPolicyTests(unittest.TestCase):
                 "status_codes": ["1004"], "operation": "GET"}
         rows = [
             {**base, "id": "wrong-label", "first_level_label": "Worker故障"},
-            {**base, "id": "hardware", "case_no": "UB-CASE-000002", "symptom_summary": "历史硬件现象"},
+            {**base, "id": "hardware", "case_no": "UB-CASE-000002", "symptom_summary": "历史硬件现象",
+             "second_level_label": HARDWARE_CLASSIFICATION['type']},
             {**base, "id": "draft", "status": "draft"},
             {**base, "id": "operation-only", "status_codes": []},
             {**base, "id": "same-report", "report_id": data["report"]["report_id"]},
@@ -98,6 +100,31 @@ class DefaultPolicyTests(unittest.TestCase):
         case["domain"] = "软件"
         errors, _ = render_report.validate(result)
         self.assertTrue(any("历史案例的故障分类必须与所属故障的匹配结果一致" in error for error in errors))
+
+    def test_catalog_match_can_supply_a_component_outside_the_model_decision(self):
+        q, s, r, c, model, bank = fixtures()
+        data = report_data()
+        data['faults'][0]['conclusion'].update(HARDWARE_CLASSIFICATION, type='Worker故障-进程退出')
+        data['faults'][0]['classification_fallback'] = HARDWARE_CLASSIFICATION
+        cases = [{'id': 'worker-match', 'label': 'Worker故障', 'status': 'confirmed',
+                  'second_level_label': 'Worker故障-进程退出', 'profile': q,
+                  'all_context_vector': {KEY: 1.}}]
+
+        def assets(kind, *args):
+            return model if kind == 'numeric_classifier' else bank
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(engine, 'observe', return_value=(q, s, r, c)), \
+                patch.object(engine, 'asset', side_effect=assets):
+            result = generate_report.label_report(data, cases, work_dir=Path(tmp))
+
+        fault = result['faults'][0]
+        self.assertEqual(fault['label_matching']['decision']['label'], '硬件故障')
+        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'matched_case')
+        self.assertEqual(fault['label_matching']['fault_type_decision']['supporting_case_ids'], ['worker-match'])
+        self.assertEqual(fault['conclusion']['component'], 'Worker故障')
+        self.assertEqual([entry['id'] for entry in fault['knowledge_matches']], ['worker-match'])
+        self.assertEqual(render_report.validate(result)[0], [])
 
     def test_case_sorting_can_reuse_published_vectors_by_case_id(self):
         q, s, r, c, model, bank = fixtures()
@@ -209,6 +236,7 @@ class DefaultPolicyTests(unittest.TestCase):
 
     def test_normal_html_command_uses_default_without_model_flag(self):
         q,s,r,c,model,bank=fixtures();data=report_data()
+        data['faults'][0]['classification_fallback'] = HARDWARE_CLASSIFICATION
         def assets(kind,*args):return model if kind=='numeric_classifier' else bank
         with tempfile.TemporaryDirectory() as tmp,patch.object(engine,'observe',return_value=(q,s,r,c)),patch.object(engine,'asset',side_effect=assets):
             root=Path(tmp);(root/'draft.json').write_text(json.dumps(data))
@@ -218,7 +246,8 @@ class DefaultPolicyTests(unittest.TestCase):
             result=json.loads((root/'report.json').read_text());html=(root/'report.html').read_text()
             self.assertEqual(result['faults'][0]['conclusion']['domain'],'硬件')
             self.assertEqual(result['label_matching']['retrieval_decision']['label'],'Worker故障')
-            self.assertIn('新增数值特征分类器',html)
+            self.assertEqual(result['label_matching']['decision']['method'], 'numeric_units_classifier')
+            self.assertIn('分类依据：字典兜底（待核实）',html)
             self.assertNotIn('余弦 K4 参考投票：Worker故障',html)
             self.assertIn('分类器与参考投票结果不同',html)
             self.assertTrue(result['label_matching']['disagreement'])
@@ -250,7 +279,9 @@ class DefaultPolicyTests(unittest.TestCase):
                 with gzip.open(path,'wt') as stream:json.dump(value,stream)
                 manifest['files'][kind]={'path':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
             (assets/'manifest.json').write_text(json.dumps(manifest))
-            (root/'draft.json').write_text(json.dumps(report_data()));logs=root/'logs';logs.mkdir()
+            data = report_data()
+            data['faults'][0]['classification_fallback'] = HARDWARE_CLASSIFICATION
+            (root/'draft.json').write_text(json.dumps(data));logs=root/'logs';logs.mkdir()
             (logs/'ds_client_1.INFO.log').write_text('2026-11-18T00:00:00 | I | access_recorder.cpp:12 | hostA | 1:2 | trace | cluster | totalUs=1000\n')
             command=[sys.executable,'-S',str(skills/'diagnostic-report-generation/scripts/generate_report.py'),
                 str(root/'draft.json'),str(root/'labelled.json'),'--labels-only','--log-dir',str(logs)]

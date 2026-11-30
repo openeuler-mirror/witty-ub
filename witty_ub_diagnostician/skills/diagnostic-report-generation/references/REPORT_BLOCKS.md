@@ -38,7 +38,7 @@
   "confidence": 0.92,
   "category": "mixed",
   "affected_scope": "host-101 / pod-worker-3；67.6% 故障 trace；12:03-12:11",
-  "conclusion": {"domain": null, "component": null, "type": null},
+  "conclusion": {"domain": "软件", "component": "Worker故障", "type": "Worker故障-进程退出"},
   "error": {},
   "latency": {},
   "root_cause": {},
@@ -178,7 +178,7 @@ GET/SET 各一套，展示 Top 错误码构成和时间窗 × 错误码热力表
   "confidence": 0.88,
   "domain": "软件",
   "component": "Worker故障",
-  "type": null
+  "type": "Worker故障-进程退出"
 }
 ```
 
@@ -243,18 +243,19 @@ GET/SET 各一套，展示 Top 错误码构成和时间窗 × 错误码热力表
 
 ## 板块 2：分析结论 (conclusion)
 
-`domain`、`component`、`type` 是必填的 `string | null` 字段，分别
-取自 [log_label.json](log_label.json) 同一记录的三个对应字段。
+最终报告的 `domain`、`component`、`type` 是必填的非空字符串，取自
+[log_label.json](log_label.json) 同一记录的三个对应字段。
 例如 Worker 进程退出对应 `软件`、`Worker故障`、`Worker故障-进程退出`。
-无法定位的层级及其下层填 `null`。分类规则见 [SKILL.md「故障分类」](../SKILL.md#故障分类)。
+草稿可用 `null` 表示证据不足。生成器优先使用有效草稿，其次采用匹配的历史案例标签，
+两者都缺少完整分类时由 Agent 补填字典兜底路径。分类规则见 [SKILL.md「故障分类」](../SKILL.md#故障分类)。
 影响范围字段沿用原有百分比与描述口径。
 
 ```json
 {
   "one_line_conclusion": "pod-worker-3 (host-101) 与 etcd 节点之间网络抖动导致 RPC 连接超时，引发 kvcache GET 请求大面积返回 -1002 错误，影响 67.6% 的故障请求，持续 8 分钟。",
-  "domain": null,
-  "component": null,
-  "type": null,
+  "domain": "硬件",
+  "component": "硬件故障",
+  "type": "网卡故障-抖动",
   "fault_function": "TcpConnector::connect()",
   "fault_function_loc": "src/transport/tcp_connector.cpp:161",
   "affected_scope_pct": "67.6",
