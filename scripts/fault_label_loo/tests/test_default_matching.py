@@ -101,11 +101,12 @@ class DefaultPolicyTests(unittest.TestCase):
         errors, _ = render_report.validate(result)
         self.assertTrue(any("历史案例的故障分类必须与所属故障的匹配结果一致" in error for error in errors))
 
-    def test_catalog_match_can_supply_a_component_outside_the_model_decision(self):
+    def test_case_and_catalog_fallback_cannot_override_the_model_component(self):
         q, s, r, c, model, bank = fixtures()
         data = report_data()
-        data['faults'][0]['conclusion'].update(HARDWARE_CLASSIFICATION, type='Worker故障-进程退出')
-        data['faults'][0]['classification_fallback'] = HARDWARE_CLASSIFICATION
+        fault = data['faults'][0]
+        worker_classification = {'domain': '软件', 'component': 'Worker故障', 'type': 'Worker故障-进程退出'}
+        fault['conclusion'].update(worker_classification)
         cases = [{'id': 'worker-match', 'label': 'Worker故障', 'status': 'confirmed',
                   'second_level_label': 'Worker故障-进程退出', 'profile': q,
                   'all_context_vector': {KEY: 1.}}]
@@ -116,14 +117,22 @@ class DefaultPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(engine, 'observe', return_value=(q, s, r, c)), \
                 patch.object(engine, 'asset', side_effect=assets):
-            result = generate_report.label_report(data, cases, work_dir=Path(tmp))
+            work_dir = Path(tmp)
+            pending = generate_report.label_report(data, cases, work_dir=work_dir)['faults'][0]
+            self.assertEqual(pending['conclusion']['component'], '硬件故障')
+            self.assertIsNone(pending['conclusion']['type'])
+            self.assertEqual(pending['label_matching']['fault_type_decision']['method'], 'unresolved')
+            fault['classification_fallback'] = worker_classification
+            with self.assertRaisesRegex(ValueError, '脚本选定的「硬件 → 硬件故障」'):
+                generate_report.label_report(data, cases, work_dir=work_dir)
+            fault['classification_fallback'] = HARDWARE_CLASSIFICATION
+            result = generate_report.label_report(data, cases, work_dir=work_dir)
 
         fault = result['faults'][0]
         self.assertEqual(fault['label_matching']['decision']['label'], '硬件故障')
-        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'matched_case')
-        self.assertEqual(fault['label_matching']['fault_type_decision']['supporting_case_ids'], ['worker-match'])
-        self.assertEqual(fault['conclusion']['component'], 'Worker故障')
-        self.assertEqual([entry['id'] for entry in fault['knowledge_matches']], ['worker-match'])
+        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'catalog_fallback')
+        self.assertEqual(fault['label_matching']['fault_type_decision']['classification'], HARDWARE_CLASSIFICATION)
+        self.assertEqual(fault['knowledge_matches'], [])
         self.assertEqual(render_report.validate(result)[0], [])
 
     def test_case_sorting_can_reuse_published_vectors_by_case_id(self):

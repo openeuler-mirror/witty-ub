@@ -22,7 +22,7 @@
    [故障分类参考](references/log_label.json)，为每条故障的 `conclusion` 填写
    `domain`、`component`、`type`（草稿证据不足时可以留空，最终报告必须是一条完整字典路径）
 3. 用 `python3 scripts/generate_report.py /tmp/report_data.json /tmp/report_classified.json --labels-only`
-   生成分类。生成器依次采用有效草稿、匹配历史案例和 Agent 从字典选取的兜底路径。
+   生成分类。生成器优先采用脚本选定的组件，再依次从草稿、匹配历史案例和字典中补齐该组件下的类型。
    若提示缺少兜底路径，按 [故障分类流程](SKILL.md#故障分类) 补填后重跑，再用
    `python3 scripts/render_report.py /tmp/report_classified.json --validate-only` 校验 JSON
 4. 需要 HTML 时运行 `python3 scripts/render_report.py /tmp/report_classified.json`，同时生成 JSON 侧车

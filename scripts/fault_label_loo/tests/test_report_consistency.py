@@ -69,17 +69,18 @@ class ReportConsistencyTests(unittest.TestCase):
 
     def test_valid_draft_keeps_its_subtype_and_records_case_suggestion(self):
         data = worker_report()
-        data['faults'][0]['conclusion'].update(domain='软件', component='Worker故障',
-                                               type=WORKER_HANG)
+        data['faults'][0]['conclusion']['type'] = WORKER_HANG
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, worker_cases(), work_dir=Path(tmp))
         fault = result['faults'][0]
+        self.assertEqual(fault['conclusion']['domain'], '软件')
+        self.assertEqual(fault['conclusion']['component'], 'Worker故障')
         self.assertEqual(fault['conclusion']['type'], WORKER_HANG)
         selection = fault['label_matching']['fault_type_decision']
         self.assertEqual(selection['method'], 'draft')
         self.assertEqual(selection['case_suggestion']['label'], WORKER_EXIT)
 
-    def test_valid_draft_can_override_the_model_component(self):
+    def test_draft_for_another_component_uses_a_case_under_the_model_component(self):
         data = worker_report()
         conclusion = data['faults'][0]['conclusion']
         conclusion.update(
@@ -93,12 +94,12 @@ class ReportConsistencyTests(unittest.TestCase):
         fault = result['faults'][0]
         self.assertEqual(fault['label_matching']['decision']['label'], 'Worker故障')
         self.assertEqual(fault['conclusion']['domain'], '软件')
-        self.assertEqual(fault['conclusion']['component'], 'SDK故障')
-        self.assertEqual(fault['conclusion']['type'], 'SDK故障-进程异常退出')
-        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'draft')
+        self.assertEqual(fault['conclusion']['component'], 'Worker故障')
+        self.assertEqual(fault['conclusion']['type'], WORKER_EXIT)
+        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'matched_case')
         self.assertEqual(render_report.validate(result)[0], [])
 
-        fault['conclusion'].update(component='Worker故障', type=WORKER_EXIT)
+        fault['conclusion'].update(component='SDK故障', type='SDK故障-进程异常退出')
         errors, _ = render_report.validate(result)
         self.assertTrue(any('fault_type_decision.label' in error for error in errors))
 

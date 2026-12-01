@@ -956,7 +956,7 @@ workflow{session_id,total_steps,api_calls,duration,steps[]}
 示例与逐字段说明：references/REPORT_BLOCKS.md""",
     "basic_info": "kb_id,kb_name,log_file,operation,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok",
     "conclusion": """one_line_conclusion,domain,component,type,fault_function,fault_function_loc,affected_scope_pct,affected_scope_desc,confidence,key_findings[]
-domain / component / type：新报告必填非空字符串，取自 references/log_label.json 同一条记录。草稿可填 null，生成脚本按草稿、历史案例、字典兜底的顺序补全。""",
+domain / component / type：新报告必填非空字符串，取自 references/log_label.json 同一条记录。草稿可填 null。生成器优先采用脚本选出的组件，按草稿、同组件历史案例、同组件字典兜底的顺序补全类型。""",
     "latency": """metrics[]{label,value,sub,tone,source?},stages[]{name,p99,baseline,ratio,share,status,detail,features?},conclusion
 metrics 中平均时延/P99.99 卡片强制 source={endpoint:'/log_parse_result/metrics/latency',request{kb_id,log_id,operation,start_time,end_time,bucket_seconds:3600,sample_mode:avg|p9999},response_path:'result.metrics[0].total_latency',returned_points:1,observed_total_latency_ms:<接口原值>}；两次请求除 sample_mode 外相同且响应均为单桶；value 由渲染器按前端 tooltip 规则自动生成（ms/us/ns，固定 3 位）
 features：从已有 /stats/stages 响应提取的互斥归因桶快照，不等同于物理阶段；旧字段保留
