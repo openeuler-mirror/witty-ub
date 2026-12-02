@@ -12,9 +12,9 @@ import sys
 from fault_classification import (
     CLASSIFICATION_FIELDS,
     classification_from_case_labels,
+    complete_classification,
     fault_types_for_case_label,
     migrate_classification,
-    taxonomy_error,
     update_incident_classification,
     write_classification,
 )
@@ -40,6 +40,11 @@ CASE_ID = re.compile(
 )
 
 
+def _classification_values(classification):
+    return {field: value for field, value in zip(CLASSIFICATION_FIELDS, classification)
+            if value is not None}
+
+
 def _is_knowledge_reference(entry, history_ids):
     identifier = str(entry.get('id') or '')
     if identifier in history_ids or CASE_ID.fullmatch(identifier):
@@ -56,10 +61,11 @@ def _apply_knowledge_matches(target, matched, cases):
                    for identifier in (case['id'], case.get('case_no')) if identifier}
     knowledge = [entry for entry in target.get('knowledge_matches') or []
                  if isinstance(entry, dict) and _is_knowledge_reference(entry, history_ids)]
-    label = matched['decision']['label']
+    label = target['conclusion'].get('component')
     candidate_ids = []
     if label:
-        for row in matched.get('knowledge_candidates', matched['candidates']):
+        candidates = matched.get('catalog_candidates', matched.get('knowledge_candidates', matched['candidates']))
+        for row in candidates:
             case = history.get(row['case_id'])
             if not case or case['label'] != label or row['score_norm'] <= 0:
                 continue
@@ -72,7 +78,7 @@ def _apply_knowledge_matches(target, matched, cases):
                 'id': case['id'],
                 'case_no': case.get('case_no'),
                 'source': HISTORICAL_SOURCE,
-                **dict(zip(CLASSIFICATION_FIELDS, classification)),
+                **_classification_values(classification),
                 'score_norm': score,
                 'match_logic': f'故障归类一致，观测特征相似度 {score:.3f}',
                 'symptom': case.get('symptom_summary') or '',
@@ -153,7 +159,7 @@ def _audit_decision(decision):
         return None
     audit = {key: value for key, value in decision.items() if key != 'second_level_label'}
     classification = classification_from_case_labels(decision.get('label'), decision.get('second_level_label'))
-    audit.update(zip(CLASSIFICATION_FIELDS, classification))
+    audit.update(_classification_values(classification))
     return audit
 
 
@@ -167,46 +173,72 @@ def _matching_record(matched,scope,stem,hashes,raw):
             'log_files':raw.get('provenance',{}).get('files',[])}
 
 
-def _draft_fault_type(conclusion, matched_class):
-    if 'domain' not in conclusion and 'fault_type' not in conclusion:
-        if conclusion.get('first_level_label') == matched_class:
-            return conclusion.get('second_level_label')
-        return None
-    if 'domain' not in conclusion:
-        conclusion = dict(conclusion)
-        migrate_classification(conclusion)
-    classification = tuple(conclusion.get(field) for field in CLASSIFICATION_FIELDS)
-    if not all(value is None or isinstance(value, str) for value in classification):
-        raise ValueError('domain / component / type 必须是字符串或 null')
-    if taxonomy_error(*classification):
-        raise ValueError('domain / component / type 必须构成 references/log_label.json 中的路径')
-    return conclusion.get('type') if conclusion.get('component') == matched_class else None
+def _historical_classification(target, matched, cases, query_identities, component):
+    modes = baseline_matching.extract_report({'faults': [target]})['failure_mode_ids']
+    suggestion = default_matching.suggest_second_level(
+        modes, matched, cases, fault_types_for_case_label(component), query_identities,
+    )
+    if suggestion['label']:
+        return (classification_from_case_labels(component, suggestion['label']),
+                {**suggestion, 'method': 'case_feature_consensus'})
+
+    confirmed = {case['id']: case for case in cases or [] if case.get('status') == 'confirmed'}
+    excluded_sources = set(matched.get('excluded_source_ids', ()))
+    query_identities = set(query_identities)
+    candidates = matched.get('catalog_candidates', matched.get('knowledge_candidates', matched['candidates']))
+    for row in candidates:
+        case = confirmed.get(row['case_id'])
+        if (not case or row['score_norm'] <= 0
+                or (case.get('source_id') or case['id']) in excluded_sources
+                or set(case.get('identity') or ()) & query_identities):
+            continue
+        classification = classification_from_case_labels(case['label'], case.get('second_level_label'))
+        if classification[2] and (component is None or classification[1] == component):
+            return classification, {'method': 'matched_case', 'supporting_case_ids': [case['id']],
+                                    'reason': suggestion['reason']}
+    return None, {'method': 'unresolved', 'reason': suggestion['reason']}
 
 
 def _apply_label(target, matched, cases, query_identities):
     decision = matched['decision']
-    matched_class = decision['label']
     conclusion = target.setdefault('conclusion', {})
-    allowed = fault_types_for_case_label(matched_class)
+    fallback = target.pop('classification_fallback', None)
+    component_path = classification_from_case_labels(decision.get('label'), None)
+    component = component_path[1]
     if decision['method'] == 'misoperation_rule':
-        classification = classification_from_case_labels(matched_class, decision.get('second_level_label'))
-        selection = {'label': classification[2],
-                     'method': 'misoperation_rule', 'misoperation_codes': decision.get('misoperation_codes', [])}
+        classification = classification_from_case_labels(decision['label'], decision.get('second_level_label'))
+        selection = {'method': 'misoperation_rule', 'misoperation_codes': decision.get('misoperation_codes', [])}
     else:
-        draft_type = _draft_fault_type(conclusion, matched_class)
-        modes = baseline_matching.extract_report({'faults': [target]})['failure_mode_ids']
-        suggestion = default_matching.suggest_second_level(modes, matched, cases, allowed, query_identities)
-        if isinstance(draft_type, str) and draft_type in allowed:
-            selection = {'label': draft_type, 'method': 'draft'}
-            if suggestion['label']:
-                selection['case_suggestion'] = suggestion
+        if 'type' not in conclusion:
+            migrate_classification(conclusion)
+        if component is None:
+            draft = complete_classification(conclusion)
         else:
-            method = 'case_feature_consensus' if suggestion['label'] else 'unresolved'
-            selection = {**suggestion, 'method': method}
+            draft_path = classification_from_case_labels(component, conclusion.get('type'))
+            draft = draft_path if draft_path[2] else None
+        historical, selection = _historical_classification(target, matched, cases, query_identities, component)
+        classification = draft or historical
+        if draft:
+            case_suggestion = {**selection, 'label': historical[2]} if historical else None
+            selection = {'method': 'draft'}
+            if case_suggestion:
+                selection['case_suggestion'] = case_suggestion
+        elif not historical and fallback is not None:
+            classification = complete_classification(fallback)
+            field = f"{target.get('id') or 'conclusion'}.classification_fallback"
+            if not classification:
+                raise ValueError(f'{field}：必须填写 log_label.json 中同一条完整的 domain / component / type')
+            if component is not None and classification[:2] != component_path[:2]:
+                raise ValueError(f'{field}：必须在脚本选定的「{component_path[0]} → {component}」下选择类型')
+            selection = {'method': 'catalog_fallback', 'reason': fallback.get('reason') or selection['reason']}
 
-        classification = classification_from_case_labels(matched_class, selection['label'])
+    if not classification:
+        classification = component_path
     write_classification(conclusion, classification)
-    target['label_matching']['fault_type_decision'] = selection
+    target['label_matching']['fault_type_decision'] = {
+        **selection, 'label': classification[2],
+        'classification': _classification_values(classification) if classification[2] else None,
+    }
 
 
 def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,classifier_model=None):
@@ -242,7 +274,8 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
                           if case.get('status') == 'confirmed' and case.get('verification_closed')]
     query_identities = default_matching.identities(payload)
     matched=default_matching.match(profile,decision_cases,structured,raw,context,model=model,assets_dir=assets_dir,
-                                    query_identities=query_identities,knowledge_cases=knowledge_cases)
+                                    query_identities=query_identities,knowledge_cases=knowledge_cases,
+                                    include_catalog_candidates=len(targets) == 1)
     (directory/'report.matches.json').write_text(json.dumps(matched,ensure_ascii=False,indent=2)+'\n')
     result['label_matching']=_matching_record(matched,'report','report',hashes,raw)
     if len(targets)==1:
@@ -257,7 +290,7 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
             stem=f'fault-{index}';fault_hashes=_write_evidence(directory,stem,query,observed,raw,context)
             fault_match=default_matching.match(query,decision_cases,observed,raw,context,allow_classifier=False,
                 fallback_reason='multiple_faults_require_fault_scoped_evidence',assets_dir=assets_dir,
-                query_identities=query_identities,knowledge_cases=knowledge_cases)
+                query_identities=query_identities,knowledge_cases=knowledge_cases,include_catalog_candidates=True)
             target['label_matching']=_matching_record(fault_match,'fault_profile_with_shared_report_logs',stem,fault_hashes,raw)
             _apply_label(target, fault_match, knowledge_cases, query_identities)
             _apply_knowledge_matches(target,fault_match,knowledge_cases)
@@ -295,6 +328,19 @@ def main(argv=None):
         parser.error(str(error))
     labelled_path = work/'labelled_report.json'
     labelled_path.write_text(json.dumps(labelled, ensure_ascii=False, indent=2)+'\n')
+    unresolved = []
+    for fault in labelled.get('faults') or [labelled]:
+        conclusion = fault.get('conclusion')
+        if not complete_classification(conclusion):
+            component = (conclusion or {}).get('component')
+            component_hint = f'脚本选定「{component}」' if component else '脚本未选出组件'
+            unresolved.append(f"{fault.get('id') or 'conclusion'}（{component_hint}）")
+    if unresolved:
+        print(f"故障 {', '.join(unresolved)} 需要补齐故障分类。"
+              f"请查看 {labelled_path}，从 log_label.json 为已选组件补选类型，"
+              '组件未定时选择完整路径。将完整路径填入原稿对应故障的 classification_fallback 后重跑。',
+              file=sys.stderr)
+        return 2
     if args.labels_only:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(labelled_path.read_text())

@@ -38,6 +38,7 @@ from error_features import validate_error
 from fault_classification import (
     CLASSIFICATION_FIELDS,
     classification_from_case_labels,
+    complete_classification,
     migrate_classification,
     primary_fault,
     taxonomy_error,
@@ -239,7 +240,7 @@ def _check_fault_classification(path, conclusion, errors):
         return
     for field in CLASSIFICATION_FIELDS:
         if field not in conclusion:
-            errors.append(f"{path}.{field}: 必填，无法匹配时填 null")
+            errors.append(f"{path}.{field}: 必填（历史报告兼容 null）")
         elif conclusion[field] is not None and not isinstance(conclusion[field], str):
             errors.append(f"{path}.{field}: 必须是字符串或 null")
     values = tuple(conclusion.get(field) for field in CLASSIFICATION_FIELDS)
@@ -258,6 +259,14 @@ def _check_fixed_label(path, target, errors):
     selection = matching.get("fault_type_decision")
     conclusion = target.get("conclusion")
     if not isinstance(selection, dict) or not isinstance(conclusion, dict):
+        return
+    if "classification" in selection:
+        actual = complete_classification(conclusion)
+        if actual is None:
+            errors.append(f"{path}.conclusion: 新报告必须有完整的 domain / component / type")
+        elif (actual != complete_classification(selection["classification"])
+              or actual[2] != selection.get("label")):
+            errors.append(f"{path}.conclusion: 故障分类必须与标签选择策略及 fault_type_decision.label 一致")
         return
     decision = matching.get("decision") or {}
     if "domain" not in decision:
@@ -279,9 +288,12 @@ def _check_knowledge_case(path, entry, target, errors):
         return  # Existing reports can still be rendered from their saved sidecars.
     if not isinstance(case_ids, list) or entry.get('id') not in case_ids:
         errors.append(f'{path}.id: 必须来自所属故障的历史案例匹配结果')
-    if 'domain' in (matching.get('decision') or {}):
-        model_class = (matching.get('decision') or {}).get('label')
-        expected = classification_from_case_labels(model_class, entry.get('type'))
+    selection = matching.get('fault_type_decision')
+    decision = matching.get('decision') or {}
+    classification = complete_classification(selection.get('classification')) if isinstance(selection, dict) else None
+    if classification or 'domain' in decision:
+        component = classification[1] if classification else decision.get('label')
+        expected = classification_from_case_labels(component, entry.get('type'))
         if tuple(entry.get(field) for field in CLASSIFICATION_FIELDS) != expected:
             errors.append(f'{path}: 历史案例的故障分类必须与所属故障的匹配结果一致')
 
@@ -940,11 +952,11 @@ workflow{session_id,total_steps,api_calls,duration,steps[]}
      category=error|latency|mixed; stage.status=ok|warn|bottleneck; share_bar.cls=s-ok|s-warn|s-bottleneck
      fault_relations.type=causes|common_cause|independent|correlated; evidence_traces[].kind=latency|error
 单故障可用扁平 conclusion/error/latency/root_cause/propagation/evidence_traces/knowledge_matches/solution/source_code，模板自动包成 F01
-每条 conclusion 填写 domain / component / type，对应 references/log_label.json 的三级路径，未知层级及其下级填 null。事件摘要的分类取自主故障。
+新报告的每条 conclusion 必须包含 references/log_label.json 中的一条完整分类路径 domain / component / type。事件摘要沿用主故障分类。
 示例与逐字段说明：references/REPORT_BLOCKS.md""",
     "basic_info": "kb_id,kb_name,log_file,operation,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok",
     "conclusion": """one_line_conclusion,domain,component,type,fault_function,fault_function_loc,affected_scope_pct,affected_scope_desc,confidence,key_findings[]
-domain / component / type：必填 string|null，依次取自 references/log_label.json 同一记录的 domain、component、type。未知层级及其下级填 null。""",
+domain / component / type：新报告必填非空字符串，取自 references/log_label.json 同一条记录。草稿可填 null。生成器优先采用脚本选出的组件，按草稿、同组件历史案例、同组件字典兜底的顺序补全类型。""",
     "latency": """metrics[]{label,value,sub,tone,source?},stages[]{name,p99,baseline,ratio,share,status,detail,features?},conclusion
 metrics 中平均时延/P99.99 卡片强制 source={endpoint:'/log_parse_result/metrics/latency',request{kb_id,log_id,operation,start_time,end_time,bucket_seconds:3600,sample_mode:avg|p9999},response_path:'result.metrics[0].total_latency',returned_points:1,observed_total_latency_ms:<接口原值>}；两次请求除 sample_mode 外相同且响应均为单桶；value 由渲染器按前端 tooltip 规则自动生成（ms/us/ns，固定 3 位）
 features：从已有 /stats/stages 响应提取的互斥归因桶快照，不等同于物理阶段；旧字段保留

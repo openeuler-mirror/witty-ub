@@ -46,8 +46,7 @@ def worker_report():
 class ReportConsistencyTests(unittest.TestCase):
     def test_second_level_is_filled_with_traceable_case_consensus(self):
         data = worker_report()
-        data['faults'][0]['conclusion'].update(first_level_label='硬件故障',
-                                               second_level_label='网卡故障-时延高')
+        data['faults'][0]['conclusion'].update(domain='硬件', component='硬件故障', type=None)
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, worker_cases(), work_dir=Path(tmp))
         fault = result['faults'][0]
@@ -60,6 +59,7 @@ class ReportConsistencyTests(unittest.TestCase):
         self.assertEqual(fault['label_matching']['fault_type_decision'], {
             'method': 'case_feature_consensus', 'label': WORKER_EXIT,
             'failure_mode_id': MODE, 'supporting_case_ids': ['worker-a', 'worker-b'],
+            'classification': {'domain': '软件', 'component': 'Worker故障', 'type': WORKER_EXIT},
         })
         errors, _ = render_report.validate(result)
         self.assertEqual(errors, [])
@@ -69,17 +69,18 @@ class ReportConsistencyTests(unittest.TestCase):
 
     def test_valid_draft_keeps_its_subtype_and_records_case_suggestion(self):
         data = worker_report()
-        data['faults'][0]['conclusion'].update(domain='软件', component='Worker故障',
-                                               type=WORKER_HANG)
+        data['faults'][0]['conclusion']['type'] = WORKER_HANG
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, worker_cases(), work_dir=Path(tmp))
         fault = result['faults'][0]
+        self.assertEqual(fault['conclusion']['domain'], '软件')
+        self.assertEqual(fault['conclusion']['component'], 'Worker故障')
         self.assertEqual(fault['conclusion']['type'], WORKER_HANG)
         selection = fault['label_matching']['fault_type_decision']
         self.assertEqual(selection['method'], 'draft')
         self.assertEqual(selection['case_suggestion']['label'], WORKER_EXIT)
 
-    def test_draft_type_from_another_component_does_not_override_prediction(self):
+    def test_draft_for_another_component_uses_a_case_under_the_model_component(self):
         data = worker_report()
         conclusion = data['faults'][0]['conclusion']
         conclusion.update(
@@ -94,14 +95,15 @@ class ReportConsistencyTests(unittest.TestCase):
         self.assertEqual(fault['label_matching']['decision']['label'], 'Worker故障')
         self.assertEqual(fault['conclusion']['domain'], '软件')
         self.assertEqual(fault['conclusion']['component'], 'Worker故障')
-        self.assertIsNone(fault['conclusion']['type'])
-        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'unresolved')
+        self.assertEqual(fault['conclusion']['type'], WORKER_EXIT)
+        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'matched_case')
+        self.assertEqual(render_report.validate(result)[0], [])
 
-        fault['conclusion']['type'] = WORKER_EXIT
+        fault['conclusion'].update(component='SDK故障', type='SDK故障-进程异常退出')
         errors, _ = render_report.validate(result)
         self.assertTrue(any('fault_type_decision.label' in error for error in errors))
 
-    def test_draft_does_not_fill_classification_when_policy_abstains(self):
+    def test_valid_draft_is_kept_when_the_model_abstains(self):
         data = worker_report()
         data['faults'][0]['conclusion'].update(
             domain='软件', component='Worker故障', type=WORKER_EXIT,
@@ -111,11 +113,11 @@ class ReportConsistencyTests(unittest.TestCase):
 
         fault = result['faults'][0]
         self.assertIsNone(fault['label_matching']['decision']['label'])
-        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'unresolved')
-        for field in ('domain', 'component', 'type'):
-            self.assertIsNone(fault['conclusion'][field])
+        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'draft')
+        self.assertEqual(fault['conclusion']['type'], WORKER_EXIT)
+        self.assertEqual(render_report.validate(result)[0], [])
 
-    def test_second_level_abstains_without_independent_agreeing_mode_evidence(self):
+    def test_ranked_confirmed_match_precedes_catalog_fallback_without_consensus(self):
         for variation, reason in (
             ('shared_source', 'insufficient_case_support'),
             ('shared_identity', 'insufficient_case_support'),
@@ -125,6 +127,9 @@ class ReportConsistencyTests(unittest.TestCase):
         ):
             with self.subTest(variation=variation), tempfile.TemporaryDirectory() as tmp:
                 data = worker_report()
+                data['faults'][0]['classification_fallback'] = {
+                    'domain': '软件', 'component': 'Worker故障', 'type': WORKER_HANG,
+                }
                 cases = worker_cases()
                 if variation == 'shared_source':
                     cases[1]['source_id'] = cases[0]['source_id']
@@ -143,8 +148,11 @@ class ReportConsistencyTests(unittest.TestCase):
                 result = generate_report.label_report(data, cases, work_dir=Path(tmp))
                 fault = result['faults'][0]
                 self.assertEqual(fault['label_matching']['decision']['label'], 'Worker故障')
-                self.assertIsNone(fault['conclusion']['type'])
-                self.assertEqual(fault['label_matching']['fault_type_decision']['reason'], reason)
+                self.assertEqual(fault['conclusion']['type'], WORKER_EXIT)
+                selection = fault['label_matching']['fault_type_decision']
+                self.assertEqual(selection['method'], 'matched_case')
+                self.assertEqual(selection['supporting_case_ids'], ['worker-a'])
+                self.assertEqual(selection['reason'], reason)
 
     def test_fault_type_preserves_misoperation_rule_priority(self):
         data = worker_report()
@@ -160,6 +168,7 @@ class ReportConsistencyTests(unittest.TestCase):
         self.assertEqual(fault['conclusion']['type'], '误操作故障-KVCache使用问题')
         self.assertEqual(fault['label_matching']['fault_type_decision'], {
             'method': 'misoperation_rule', 'label': '误操作故障-KVCache使用问题', 'misoperation_codes': ['3'],
+            'classification': {'domain': '用户', 'component': '业务故障', 'type': '误操作故障-KVCache使用问题'},
         })
 
     def test_usage_rule_recalls_only_the_corresponding_catalog_type(self):
@@ -189,8 +198,10 @@ class ReportConsistencyTests(unittest.TestCase):
         data['faults'].append(secondary)
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, worker_cases(), work_dir=Path(tmp))
-        self.assertEqual([fault['conclusion']['type'] for fault in result['faults']],
-                         [WORKER_EXIT, None])
+        selections = [fault['label_matching']['fault_type_decision'] for fault in result['faults']]
+        self.assertEqual([selection['method'] for selection in selections],
+                         ['case_feature_consensus', 'matched_case'])
+        self.assertEqual([selection['label'] for selection in selections], [WORKER_EXIT, WORKER_EXIT])
 
     def test_report_generates_knowledge_cases_per_fault(self):
         query, _, _, _ = inputs()
@@ -239,17 +250,62 @@ class ReportConsistencyTests(unittest.TestCase):
         self.assertEqual(payload['faults'][0]['conclusion']['first_level_label'], 'OS故障')
 
     def test_report_validation_rejects_manual_change_after_matching(self):
-        _, _, _, cases = inputs()
-        payload = report_data()
+        cases = worker_cases()
+        payload = worker_report()
         with tempfile.TemporaryDirectory() as tmp:
             labelled = generate_report.label_report(payload, cases, work_dir=Path(tmp))
         errors, _ = render_report.validate(labelled)
         self.assertEqual(errors, [])
         fault = labelled['faults'][0]
-        fault['label_matching']['decision']['label'] = 'OS故障'
-        fault['conclusion'].update(domain='硬件', component='硬件故障', type=None)
+        fault['conclusion'].update(domain='硬件', component='硬件故障', type='网卡故障-时延高')
         errors, _ = render_report.validate(labelled)
         self.assertTrue(any('标签选择策略' in error for error in errors))
+
+    def test_reports_require_a_valid_catalog_fallback_when_draft_and_cases_are_missing(self):
+        payload = report_data()
+        payload['incident_summary'] = {'primary_fault_id': 'F01', 'one_line_conclusion': '进程故障'}
+        fault = payload['faults'][0]
+        classification = {'domain': '软件', 'component': 'Worker故障', 'type': WORKER_EXIT}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            draft = root / 'draft.json'
+            cases = root / 'cases.json'
+            html_path = root / 'report.html'
+            json_path = root / 'classified.json'
+            cases.write_text('[]')
+            draft.write_text(json.dumps(payload))
+            argv = [str(draft), str(html_path), '--cases', str(cases)]
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(generate_report.main([*argv, '--allow-incomplete']), 2)
+                self.assertEqual(generate_report.main([str(draft), str(json_path), '--cases', str(cases), '--labels-only']), 2)
+            self.assertIn('F01', stderr.getvalue())
+            self.assertIn('classification_fallback', stderr.getvalue())
+            self.assertFalse(html_path.exists())
+            self.assertFalse(html_path.with_suffix('.json').exists())
+            self.assertFalse(json_path.exists())
+            fault['classification_fallback'] = {**classification, 'component': 'SDK故障'}
+            draft.write_text(json.dumps(payload))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                generate_report.main(argv)
+            self.assertEqual(error.exception.code, 2)
+            self.assertFalse(html_path.exists())
+            fault['classification_fallback'] = {**classification, 'reason': '取证显示 Worker 进程退出'}
+            draft.write_text(json.dumps(payload))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(generate_report.main([str(draft), str(json_path), '--cases', str(cases), '--labels-only']), 0)
+                self.assertEqual(generate_report.main(argv), 0)
+            for path in (json_path, html_path.with_suffix('.json')):
+                result = json.loads(path.read_text())
+                report_fault = result['faults'][0]
+                self.assertEqual({key: report_fault['conclusion'][key] for key in classification}, classification)
+                self.assertEqual({key: result['incident_summary'][key] for key in classification}, classification)
+                self.assertEqual(report_fault['label_matching']['fault_type_decision']['method'], 'catalog_fallback')
+                self.assertNotIn('classification_fallback', report_fault)
+            html = html_path.read_text()
+            self.assertIn('故障域</div><div class="hero-metric-value">软件</div>', html)
+            self.assertIn('故障组件</div><div class="hero-metric-value">Worker故障</div>', html)
+            self.assertIn('分类依据：字典兜底（待核实）', html)
+            self.assertNotIn(WORKER_EXIT, html)
 
     def test_agent_report_command_renders_the_rule_label(self):
         cases = worker_cases()
