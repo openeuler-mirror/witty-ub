@@ -53,6 +53,7 @@ def dataset_fingerprint(cases):
     # Online training starts from reference observations, independent of the bundled weights.
     inputs = {'cases':cases,'features':rt.extraction.VERSION,
         'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
+        'skip_unlabeled_faults_individually': True,
         'reference_bank':manifest['files']['cosine_bank']['sha256']}
     if 'report_observations' in manifest['files']:
         inputs['report_observations'] = manifest['files']['report_observations']['sha256']
@@ -214,13 +215,17 @@ class FaultClassifierService:
         observations = {}
         if 'report_observations' in manifest['files']:
             observations = await asyncio.to_thread(rt.asset, 'report_observations', rt.ASSETS)
-        for case in cases:groups.setdefault(case.get('report_id') or 'independent:'+case['id'],[]).append(case)
+        for case in cases:
+            if not (case.get('first_level_label') or '').strip():
+                skipped.append({'case_id': case['id'], 'reason': '一级标签缺失'})
+                continue
+            groups.setdefault(case.get('report_id') or 'independent:'+case['id'], []).append(case)
         for report_id,items in groups.items():
             try:
                 if report_id.startswith('independent:'):raise ValueError('无可追溯的源报告')
                 if not all(c.get('label_verified') for c in items):raise ValueError('定界结论尚未完成检验')
                 labels={c['first_level_label'] for c in items}
-                if not labels or None in labels or not labels<=set(rt.COMPONENT_LABELS):raise ValueError('一级标签缺失或不在故障组件范围')
+                if not labels<=set(rt.COMPONENT_LABELS):raise ValueError('一级标签不在故障组件范围')
                 hashes={c['source_sidecar_hash'] for c in items}
                 if len(hashes)!=1 or None in hashes:raise ValueError('来源报告版本不一致')
                 snapshot=await ReportReviewService.require_confirmed(report_id,next(iter(hashes)))

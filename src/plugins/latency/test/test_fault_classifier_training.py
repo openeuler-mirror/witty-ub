@@ -328,6 +328,34 @@ async def test_missing_verification_is_skipped_before_reading_observation(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('missing_label', [None, '', '  '])
+async def test_multifault_report_keeps_labeled_case(tmp_path, monkeypatch, missing_label):
+    from latency.services.report_review import ReportReviewService
+
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    f01 = case(label='硬件故障')
+    f02 = {**f01, 'id': 'c2', 'source_fault_id': 'F02', 'first_level_label': missing_label}
+    payload = {'faults': [{'id': 'F01', 'conclusion': {'first_level_label': '硬件故障'}},
+                          {'id': 'F02', 'conclusion': {'first_level_label': missing_label}}]}
+    snapshot = SimpleNamespace(payload=payload, sidecar_hash='hash')
+    monkeypatch.setattr(ReportReviewService, 'require_confirmed', AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(module, 'sidecar_sample', lambda *_: {
+        'identity': ['kb_id:kb-c1'], 'vector': {'mined2:numeric_units:duration': 2}})
+
+    samples, skipped = await Service.samples([f02, f01])
+    assert skipped == [{'case_id': 'c2', 'reason': '一级标签缺失'}]
+    assert len(samples) == 1 and samples[0]['labels'] == ['硬件故障']
+    assert [(c['id'], c['source_fault_id']) for c in samples[0]['cases']] == [('c1', 'F01')]
+
+    # A labeled fault in the confirmed snapshot still needs a matching confirmed case.
+    payload['faults'][1]['conclusion']['first_level_label'] = 'UDMA故障'
+    samples, skipped = await Service.samples([f02, f01])
+    assert not samples
+    assert skipped == [{'case_id': 'c2', 'reason': '一级标签缺失'},
+                       {'case_id': 'c1', 'reason': '多故障报告尚未全部确认'}]
+
+
+@pytest.mark.asyncio
 async def test_incomplete_multifault_report_cannot_be_used_as_global_training_row(tmp_path,monkeypatch):
     from latency.services.report_review import ReportReviewService
     monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR',str(tmp_path))
