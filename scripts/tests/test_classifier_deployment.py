@@ -45,7 +45,8 @@ rt.model_registry.atomic_json(rt.model_registry.model_root()/'active.json',{'ver
 print(json.dumps({'version':result['version'],'samples':result['sample_count']}))
 '''], env=env, cwd=tmp_path)
     published = json.loads(result.stdout)
-    assert published['samples'] > 400
+    # Only sources with verified reference cases train before any local cases are imported.
+    assert published['samples'] == 486
     agent_scripts = tmp_path / 'frontend/skills/case-matching/scripts'
     shutil.copytree(SKILL / 'scripts', agent_scripts, ignore=shutil.ignore_patterns('__pycache__'))
     agent = run([sys.executable, '-S', '-c', '''
@@ -69,9 +70,13 @@ def test_reinstall_seed_does_not_overwrite_published_state(tmp_path):
     models.mkdir()
     marker = models / 'active.json'
     marker.write_text('{"version":"trained"}')
+    old_snapshot = target/'assets/default_label_policy/report_observations.json.gz'
+    old_snapshot.parent.mkdir(parents=True)
+    old_snapshot.touch()
     for _ in range(2):
         run(['bash', str(ROOT / 'deploy/rpm/install_classifier_runtime.sh'), str(SKILL), str(target)])
     assert marker.read_text() == '{"version":"trained"}'
+    assert not old_snapshot.exists()
 
 
 def test_source_and_installed_seed_predict_with_a_nonnumeric_feature(tmp_path):
@@ -86,6 +91,10 @@ assert set(model['classes']) == set(rt.load_file(str(rt.ASSETS/'manifest.json'))
 assert set(model['classes']) <= set(rt.COMPONENT_LABELS)
 assert model['metadata']['training_reports'] == 537
 assert rt.verify_packaged_assets() == model['metadata']['model_id']
+bank = rt.asset('cosine_bank', rt.ASSETS)
+assert len({s['report_observation_key'] for s in bank['sources']}) == 537
+assert len({c['source_id'] for c in bank['cases']}) == 486
+assert not (rt.ASSETS/'report_observations.json.gz').exists()
 context = rt.unknown_context()
 prefix = 'mined2:templates:'
 feature = next(name for name in model['feature_names'] if name.startswith(prefix))

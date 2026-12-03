@@ -94,13 +94,18 @@ def verify_packaged_assets():
     """Check the packaged hashes and schemas without consulting the active registry."""
     model = asset('numeric_classifier', ASSETS)
     validate_model(model)
-    if asset('cosine_bank', ASSETS)['schema_version'] != cosine_matching.VERSION:
+    bank = asset('cosine_bank', ASSETS)
+    if bank['schema_version'] != cosine_matching.VERSION:
         raise ValueError('Unsupported cosine reference bank')
     manifest = json.loads((ASSETS/'manifest.json').read_bytes())
-    if 'report_observations' in manifest['files']:
-        observations = asset('report_observations', ASSETS)
-        if len(observations) != manifest['files']['report_observations']['reports']:
-            raise ValueError('Incomplete packaged report observations')
+    sources = bank['sources']
+    keys = {source.get('report_observation_key') for source in sources}
+    if None in keys or len(keys) != len(sources) or len(keys) != manifest['files']['cosine_bank']['reports']:
+        raise ValueError('Incomplete packaged report observations')
+    reference_ids = {case['source_id'] for case in bank['cases']}
+    source_ids = {source['source_id'] for source in sources}
+    if len(source_ids) != len(sources) or not reference_ids <= source_ids or len(reference_ids) != manifest['reference_reports']:
+        raise ValueError('Invalid packaged K4 reference sources')
     return model['metadata'].get('model_id')
 
 

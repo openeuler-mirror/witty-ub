@@ -1,4 +1,4 @@
-"""Package label-free training inputs for every report in the built-in archive."""
+"""Refresh all report observations in the K4 bank, retaining verified reference case IDs."""
 import argparse
 import gzip
 import hashlib
@@ -25,7 +25,13 @@ def package(assets, archive, observations):
     remaining = {row['source_id']: row for row in rows}
     if len(remaining) != len(rows) or not rows:
         raise ValueError('Empty or duplicate frozen report inventory')
-    snapshots = {}
+    bank = runtime.asset('cosine_bank', assets)
+    reference_ids = {case['source_id'] for case in bank['cases']}
+    references = {Path(s['source_id']).name: s for s in bank['sources'] if s['source_id'] in reference_ids}
+    if len(references) != len(reference_ids):
+        raise ValueError('Missing or ambiguous K4 reference sources')
+    sources = []
+    keys = set()
     with ZipFile(archive) as reports:
         for entry in reports.infolist():
             if entry.is_dir() or not entry.filename.endswith('.json'):
@@ -37,26 +43,43 @@ def package(assets, archive, observations):
                 raise ValueError(f'Missing or stale observations for {name}')
             payload = json.loads(data)
             key = runtime.report_observation_key(payload)
-            if key in snapshots or not row['identity'] or row['identity'] != runtime.identities(payload):
+            if key in keys or not row['identity'] or row['identity'] != runtime.identities(payload):
                 raise ValueError(f'Ambiguous report identity: {name}')
             if not row['log_files'] or not any(row['context']['families']['numeric_units'].values()):
                 raise ValueError(f'Missing numeric log observations: {name}')
-            snapshots[key] = {
+            keys.add(key)
+            reference = references.pop(name, None)
+            identity = set(row['identity'])
+            if reference:
+                if identity.isdisjoint(reference['identity']):
+                    raise ValueError(f'K4 reference identity mismatch: {name}')
+                identity.update(reference['identity'])
+            sources.append({
+                'source_id': reference['source_id'] if reference else name,
+                'identity': sorted(identity),
+                'report_observation_key': key,
+                'report_observation_fingerprint': runtime.digest(runtime.fixed_matching.extract_report(payload)[:2]),
                 'vector': runtime.extraction.vector('all_context_v2', row['base'], row['context']),
                 'log_content_sha256': runtime.digest(sorted(f['sha256'] for f in row['log_files'])),
-            }
-    if remaining:
-        raise ValueError(f'{len(remaining)} frozen reports missing from the archive')
+            })
+    if remaining or references:
+        raise ValueError(f'Archive missing {len(remaining)} frozen reports or {len(references)} reference sources')
 
-    path = assets / 'report_observations.json.gz'
-    encoded = json.dumps(snapshots, ensure_ascii=False, allow_nan=False, sort_keys=True,
+    path = assets / 'cosine_bank.json.gz'
+    encoded = json.dumps({**bank, 'sources': sources}, ensure_ascii=False, allow_nan=False, sort_keys=True,
                          separators=(',', ':')).encode()
-    path.write_bytes(gzip.compress(encoded, compresslevel=6, mtime=0))
-    manifest['files']['report_observations'] = {
-        'path': path.name, 'sha256': file_sha(path), 'reports': len(snapshots),
+    tmp = path.with_suffix('.tmp')
+    tmp.write_bytes(gzip.compress(encoded, compresslevel=6, mtime=0))
+    tmp.replace(path)
+    manifest['files'].pop('report_observations', None)
+    manifest['files']['cosine_bank'] = {
+        'path': path.name, 'sha256': file_sha(path), 'reports': len(sources),
         'archive_sha256': file_sha(archive),
     }
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+    tmp = manifest_path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+    tmp.replace(manifest_path)
+    (assets / 'report_observations.json.gz').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
