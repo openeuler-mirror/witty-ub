@@ -277,7 +277,11 @@ copy_data_files() {
     # Deploy witty_ub_diagnostician (experience-skill code + Agent bundle)
     # 所有角色都需要: backend 角色的知识库管理 API 依赖 experience-skill 代码和 venv。
     $SUDO mkdir -p "$WITTY_DIR/witty_ub_diagnostician/.opencode" 2>/dev/null || true
-    $SUDO cp -r "$PROJECT_DIR/witty_ub_diagnostician/"* "$WITTY_DIR/witty_ub_diagnostician/.opencode/" 2>/dev/null || true
+    $SUDO cp -r "$PROJECT_DIR/witty_ub_diagnostician/"* "$WITTY_DIR/witty_ub_diagnostician/.opencode/" || return 1
+    local deployed_skill="$WITTY_DIR/witty_ub_diagnostician/.opencode/skills/case-matching"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$deployed_skill/scripts" python3 -S -c \
+        'import default_matching as rt; rt.verify_packaged_assets()' || return 1
+    $SUDO rm -f "$deployed_skill/assets/default_label_policy/report_observations.json.gz"
     _log "Agent bundle 已部署（提示词保持原始占位符）"
 
     _log "数据文件已部署到 $WITTY_DIR"

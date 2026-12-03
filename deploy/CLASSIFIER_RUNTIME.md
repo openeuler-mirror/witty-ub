@@ -17,8 +17,7 @@
     scripts/
     assets/default_label_policy/
       numeric_classifier.json.gz       # 内置 537 份全量报告训练的合并特征权重
-      cosine_bank.json.gz
-      report_observations.json.gz      # 内置报告重训用的已核验特征
+      cosine_bank.json.gz              # 537 份报告观测，含 486 个来源的 K4 参考案例
       manifest.json
   fault_classifier/                    # 运行数据，普通升级保留
     active.json                        # 当前发布版本

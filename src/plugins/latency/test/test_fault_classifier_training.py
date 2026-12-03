@@ -32,9 +32,11 @@ def sample(item):
 def test_archive_has_verified_observations_for_every_report():
     rt = module.runtime()
     archive = Path(__file__).resolve().parents[4] / 'data/builtin-reports/builtin-diagnostic-reports.zip'
-    entry = json.loads((rt.ASSETS/'manifest.json').read_bytes())['files']['report_observations']
+    entry = json.loads((rt.ASSETS/'manifest.json').read_bytes())['files']['cosine_bank']
     assert entry['archive_sha256'] == hashlib.sha256(archive.read_bytes()).hexdigest()
-    observations = rt.asset('report_observations', rt.ASSETS)
+    bank = rt.asset('cosine_bank', rt.ASSETS)
+    observations = {s['report_observation_key']: s for s in bank['sources']}
+    assert len(observations) == len(bank['sources']) == entry['reports']
     keys = set()
     with ZipFile(archive) as reports:
         for name in reports.namelist():
@@ -61,10 +63,12 @@ async def test_retraining_replaces_cached_seed_features_and_uses_confirmed_label
                'faults': [{'id': 'F01', 'conclusion': {'first_level_label': 'UDMA故障'}}]}
     snap = SimpleNamespace(payload=payload, html=tmp_path/'report.html', sidecar_hash='hash')
     monkeypatch.setattr(ReportReviewService, 'require_confirmed', AsyncMock(return_value=snap))
-    observations = {rt.report_observation_key(payload): {
-        'vector': {'mined2:numeric_units:elapsed': 42}, 'log_content_sha256': 'new-content'}}
+    source = {'report_observation_key': rt.report_observation_key(payload),
+              'vector': {'mined2:numeric_units:elapsed': 42}, 'log_content_sha256': 'new-content'}
+    observations = {source['report_observation_key']: source}
     def asset(kind, _):
-        return observations if kind == 'report_observations' else {'sources': []}
+        assert kind == 'cosine_bank'
+        return {'sources': [source]}
     monkeypatch.setattr(rt, 'asset', asset)
     key = module.fingerprint({'report': item['report_id'], 'hash': 'hash', 'features': rt.extraction.VERSION})
     (tmp_path/'samples').mkdir()
@@ -84,15 +88,12 @@ def test_observation_upgrade_triggers_retraining_without_case_edits(tmp_path, mo
     rt = module.runtime()
     monkeypatch.setattr(rt, 'ASSETS', tmp_path)
     path = tmp_path/'manifest.json'
-    files = {'cosine_bank': {'sha256': 'same-bank'}}
-    path.write_text(json.dumps({'files': files}))
-    legacy = module.dataset_fingerprint([case()])
-    files['report_observations'] = {'sha256': 'first'}
+    files = {'cosine_bank': {'sha256': 'first'}}
     path.write_text(json.dumps({'files': files}))
     first = module.dataset_fingerprint([case()])
-    files['report_observations']['sha256'] = 'second'
+    files['cosine_bank']['sha256'] = 'second'
     path.write_text(json.dumps({'files': files}))
-    assert len({legacy, first, module.dataset_fingerprint([case()])}) == 3
+    assert first != module.dataset_fingerprint([case()])
 
 
 @pytest.fixture

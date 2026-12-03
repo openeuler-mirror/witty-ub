@@ -54,9 +54,7 @@ def dataset_fingerprint(cases):
     inputs = {'cases':cases,'features':rt.extraction.VERSION,
         'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
         'skip_unlabeled_faults_individually': True,
-        'reference_bank':manifest['files']['cosine_bank']['sha256']}
-    if 'report_observations' in manifest['files']:
-        inputs['report_observations'] = manifest['files']['report_observations']['sha256']
+        'unified_seed_sha256':manifest['files']['cosine_bank']['sha256']}
     return fingerprint(inputs)
 
 
@@ -211,10 +209,8 @@ class FaultClassifierService:
         from latency.services.label_taxonomy import fault_case_labels
         from latency.database.managers.log_file import LogFilePGManager
         groups={};skipped=[];samples=[];rt=runtime()
-        manifest = json.loads((rt.ASSETS/'manifest.json').read_bytes())
-        observations = {}
-        if 'report_observations' in manifest['files']:
-            observations = await asyncio.to_thread(rt.asset, 'report_observations', rt.ASSETS)
+        bank = await asyncio.to_thread(rt.asset, 'cosine_bank', rt.ASSETS)
+        observations = {s['report_observation_key']: s for s in bank['sources'] if 'report_observation_key' in s}
         for case in cases:
             if not (case.get('first_level_label') or '').strip():
                 skipped.append({'case_id': case['id'], 'reason': '一级标签缺失'})
@@ -311,7 +307,8 @@ def packaged_sample(payload,rt,observations):
     if observations:
         snapshot = observations.get(rt.report_observation_key(payload))
         if snapshot is not None:
-            return {**snapshot, 'identity':sorted(identities), 'observation_source':'packaged_report_snapshot'}
+            return {'vector':snapshot['vector'], 'log_content_sha256':snapshot['log_content_sha256'],
+                    'identity':sorted(identities), 'observation_source':'packaged_report_snapshot'}
     expected=rt.digest(rt.fixed_matching.extract_report(payload)[:2])
     matches=[s for s in rt.asset('cosine_bank',rt.ASSETS)['sources'] if
              identities&set(s.get('identity',[])) and s.get('report_observation_fingerprint')==expected]
@@ -332,7 +329,7 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
     for case in seed['cases']:labels.setdefault(case['source_id'],set()).add(case['label'])
     managed=set(managed_identities)
     for source in seed['sources']:
-        if managed&set(source.get('identity',[])):continue
+        if source['source_id'] not in labels or managed&set(source.get('identity',[])):continue
         sources.append({**source,'labels':sorted(labels[source['source_id']])})
     source_ids={s['source_id'] for s in sources}
     cases.extend(c for c in seed['cases'] if c['source_id'] in source_ids)

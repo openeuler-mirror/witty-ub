@@ -21,9 +21,8 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 | 文件 | 作用 |
 | --- | --- |
 | `numeric_classifier.json.gz` | 内置 Logistic 权重，使用 537 份报告、`all_context_v2`、`C=0.1`，覆盖七类故障组件 |
-| `cosine_bank.json.gz` | 486 个来源、526 个故障候选的全特征观测及参考标签 |
+| `cosine_bank.json.gz` | 537 份内置报告的全特征观测，按来源身份和报告证据指纹检索。其中 486 个来源有 K4 参考标签，共 526 个候选案例 |
 | `manifest.json` | 文件校验、特征版本、训练来源与用途说明 |
-| `report_observations.json.gz` | 按来源身份和报告证据指纹索引的 537 份内置报告观测，供已确认案例重训使用 |
 
 运行时使用随部署分发的资产和 Python 标准库。内置模型 `all-context-v2-full-537-20261124` 使用 `/root/loo/reports_1124` 和 CSV 真值做一次全量拟合。v1 的 82.50% 故障域准确率和 76.54% 故障组件准确率来自每折独立重训的 LOO。全量权重的独立测试分数留空。
 普通诊断不会训练或更新权重；后台重训与诊断请求分开执行。报告中记录 `model_id` 和真实采用的路径。
