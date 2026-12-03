@@ -12,6 +12,12 @@
     "cosine_bank": {
       "path": "cosine_bank.json.gz",
       "sha256": "6219c0ee10b64d0813e1596e5edc494bd48d06fd3b19df1435a6102f96615590"
+    },
+    "report_observations": {
+      "path": "report_observations.json.gz",
+      "sha256": "50602118b6c5b6d6430ec59d886b19a9b57ba8e2bcf3006e3cc5fa466fd81da2",
+      "reports": 537,
+      "archive_sha256": "c5b0a49f0dd4f7857e2cbd666b7be3df8297a8948de79573f6a3de3451ab5984"
     }
   },
   "gt_sha256": "a889e768064f13739d406900cda9e4e8741bfac46429b21f406cdb610d7547d7",

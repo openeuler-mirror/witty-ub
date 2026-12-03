@@ -2,10 +2,12 @@ import asyncio
 import copy
 from contextlib import asynccontextmanager
 import gzip
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import pytest
 from fastapi import FastAPI
@@ -25,6 +27,72 @@ def sample(item):
     return {'source_id':item['report_id'],'identity':['kb_id:'+item['kb_id']],
         'labels':[item['first_level_label']],'vector':{'mined2:numeric_units:duration':2.},
         'cases':[{'id':item['id'],'source_id':item['report_id'],'label':item['first_level_label']}]}
+
+
+def test_archive_has_verified_observations_for_every_report():
+    rt = module.runtime()
+    archive = Path(__file__).resolve().parents[4] / 'data/builtin-reports/builtin-diagnostic-reports.zip'
+    entry = json.loads((rt.ASSETS/'manifest.json').read_bytes())['files']['report_observations']
+    assert entry['archive_sha256'] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    observations = rt.asset('report_observations', rt.ASSETS)
+    keys = set()
+    with ZipFile(archive) as reports:
+        for name in reports.namelist():
+            if not name.endswith('.json'):
+                continue
+            report = json.loads(reports.read(name))
+            key = rt.report_observation_key(report)
+            assert key not in keys
+            keys.add(key)
+            sample = module.packaged_sample(report, rt, observations)
+            assert sample['observation_source'] == 'packaged_report_snapshot'
+            assert any(v for k, v in sample['vector'].items() if k.startswith('mined2:numeric_units:'))
+    assert keys == observations.keys()
+
+
+@pytest.mark.asyncio
+async def test_retraining_replaces_cached_seed_features_and_uses_confirmed_label(tmp_path, monkeypatch):
+    from latency.services.report_review import ReportReviewService
+
+    rt = module.runtime()
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    item = case(label='UDMA故障')
+    payload = {'basic_info': {'kb_name': 'example'},
+               'faults': [{'id': 'F01', 'conclusion': {'first_level_label': 'UDMA故障'}}]}
+    snap = SimpleNamespace(payload=payload, html=tmp_path/'report.html', sidecar_hash='hash')
+    monkeypatch.setattr(ReportReviewService, 'require_confirmed', AsyncMock(return_value=snap))
+    observations = {rt.report_observation_key(payload): {
+        'vector': {'mined2:numeric_units:elapsed': 42}, 'log_content_sha256': 'new-content'}}
+    def asset(kind, _):
+        return observations if kind == 'report_observations' else {'sources': []}
+    monkeypatch.setattr(rt, 'asset', asset)
+    key = module.fingerprint({'report': item['report_id'], 'hash': 'hash', 'features': rt.extraction.VERSION})
+    (tmp_path/'samples').mkdir()
+    with gzip.open(tmp_path/'samples'/(key+'.json.gz'), 'wt') as stream:
+        json.dump({'observation_source': 'packaged_verified_snapshot', 'vector': {}}, stream)
+    additions, skipped = await Service.samples([item])
+    assert not skipped and len(additions) == 1
+    assert additions[0]['log_content_sha256'] == 'new-content' and additions[0]['labels'] == ['UDMA故障']
+    payload['basic_info']['operation'] = 'SET'
+    assert module.packaged_sample(payload, rt, observations) is None
+    del payload['basic_info']['operation']
+    payload['basic_info']['kb_name'] = 'different-source'
+    assert module.packaged_sample(payload, rt, observations) is None
+
+
+def test_observation_upgrade_triggers_retraining_without_case_edits(tmp_path, monkeypatch):
+    rt = module.runtime()
+    monkeypatch.setattr(rt, 'ASSETS', tmp_path)
+    path = tmp_path/'manifest.json'
+    files = {'cosine_bank': {'sha256': 'same-bank'}}
+    path.write_text(json.dumps({'files': files}))
+    legacy = module.dataset_fingerprint([case()])
+    files['report_observations'] = {'sha256': 'first'}
+    path.write_text(json.dumps({'files': files}))
+    first = module.dataset_fingerprint([case()])
+    files['report_observations']['sha256'] = 'second'
+    path.write_text(json.dumps({'files': files}))
+    assert len({legacy, first, module.dataset_fingerprint([case()])}) == 3
 
 
 @pytest.fixture

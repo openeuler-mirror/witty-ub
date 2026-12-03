@@ -35,6 +35,15 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   --model-id all-context-v2-full-537-20261124
 ```
 
+更新内置报告包时，将同一批报告的冻结观测写入后端运行资源。命令逐份核对归档内报告的 SHA-256 和可用数值特征，覆盖不完整时会报错。运行时从已确认案例读取标签。
+
+```bash
+python3 scripts/fault_label_loo/package_report_observations.py \
+  --archive data/builtin-reports/builtin-diagnostic-reports.zip \
+  --observations /root/loo/results/v1/observations.json.gz \
+  --assets witty_ub_diagnostician/skills/case-matching/assets/default_label_policy
+```
+
 部署说明见 case-matching skill 的 `references/DEFAULT_LABEL_POLICY.md`。下文 v5/v6 表格和命令描述历史评估协议。
 
 公共特征与推理代码在 `witty_ub_diagnostician/skills/case-matching/scripts/`。

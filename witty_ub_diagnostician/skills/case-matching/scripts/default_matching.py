@@ -36,7 +36,8 @@ def load_file(path,expected_sha=None):
 
 def asset(kind,assets_dir=None):
     directory=Path(assets_dir) if assets_dir is not None else model_registry.active_directory() or ASSETS
-    manifest=load_file(str(directory/'manifest.json'))
+    # Packaged assets can be refreshed in place. Cache the payloads by their verified hash.
+    manifest=json.loads((directory/'manifest.json').read_bytes())
     if manifest.get('feature_version',extraction.VERSION)!=extraction.VERSION:
         raise ValueError('Runtime asset feature version mismatch')
     for name,expected in manifest.get('extractor_sha256',{}).items():
@@ -60,6 +61,11 @@ def identities(payload):
     for key in ('kb_name','log_file'):
         if basic.get(key):values.append('name:'+str(basic[key]))
     return sorted(set(values))
+
+
+def report_observation_key(payload):
+    """Bind frozen features to both the source identity and the report evidence."""
+    return digest([identities(payload), fixed_matching.extract_report(payload)[:2]])
 
 
 def observe(payload,log_dir=None):
@@ -90,6 +96,11 @@ def verify_packaged_assets():
     validate_model(model)
     if asset('cosine_bank', ASSETS)['schema_version'] != cosine_matching.VERSION:
         raise ValueError('Unsupported cosine reference bank')
+    manifest = json.loads((ASSETS/'manifest.json').read_bytes())
+    if 'report_observations' in manifest['files']:
+        observations = asset('report_observations', ASSETS)
+        if len(observations) != manifest['files']['report_observations']['reports']:
+            raise ValueError('Incomplete packaged report observations')
     return model['metadata'].get('model_id')
 
 

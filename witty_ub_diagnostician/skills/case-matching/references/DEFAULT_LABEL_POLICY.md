@@ -23,6 +23,7 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 | `numeric_classifier.json.gz` | 内置 Logistic 权重，使用 537 份报告、`all_context_v2`、`C=0.1`，覆盖七类故障组件 |
 | `cosine_bank.json.gz` | 486 个来源、526 个故障候选的全特征观测及参考标签 |
 | `manifest.json` | 文件校验、特征版本、训练来源与用途说明 |
+| `report_observations.json.gz` | 按来源身份和报告证据指纹索引的 537 份内置报告观测，供已确认案例重训使用 |
 
 运行时使用随部署分发的资产和 Python 标准库。内置模型 `all-context-v2-full-537-20261124` 使用 `/root/loo/reports_1124` 和 CSV 真值做一次全量拟合。v1 的 82.50% 故障域准确率和 76.54% 故障组件准确率来自每折独立重训的 LOO。全量权重的独立测试分数留空。
 普通诊断不会训练或更新权重；后台重训与诊断请求分开执行。报告中记录 `model_id` 和真实采用的路径。
@@ -104,6 +105,7 @@ python3 scripts/match_baseline.py --query /tmp/query.json \
 ## 已确认案例变更后的自动训练
 
 后端 `latency.services.fault_classifier` 每 5 秒检查一次有效已确认案例集合。
+随报告包发布的观测文件哈希也参与训练数据指纹计算，升级观测后会重新训练。
 确认新增、归档/删除、源报告级联删除以及分类/检验状态变化均可触发；重启后会与持久化指纹核对。
 案例库两版前端顶部展示待训练、训练中、完成、失败或数据不足状态。
 训练期间每秒检查变更；再次变化时终止旧训练子进程，清理未发布产物，立即用最新集合重启。
