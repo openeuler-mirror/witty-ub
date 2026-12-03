@@ -98,3 +98,21 @@ class AllFeatureTests(unittest.TestCase):
         self.assertTrue(default['faults'][0]['label_matching']['fallback_used'])
         self.assertEqual(explicit['faults'][0]['conclusion']['component'],'OS故障')
         self.assertEqual(explicit['faults'][0]['label_matching']['policy'],'all-feature-classifier-v1')
+
+    def test_explicit_model_with_fault_evidence_only_falls_back_for_its_unmatched_sibling(self):
+        _, _, _, cases = inputs()
+        payload = report_data()
+        payload['faults'][0]['evidence_traces'] = [{'status_code': '1004'}]
+        payload['faults'].append({'id': 'F02', 'evidence_traces': [{'status_code': '1001'}]})
+        model = {'schema_version': portable_classifier.VERSION, 'kind': 'logistic', 'view': 'base_observations',
+                 'feature_names': ['query:legacy:status_codes:1004'], 'classes': ['Worker故障', 'OS故障'],
+                 'coefficients': [[1.]], 'intercept': [0.],
+                 'metadata': {'feature_version': feature_vectors.VERSION, 'model_id': 'explicit-test'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = generate_report.label_report(payload, cases, work_dir=tmp, classifier_model=model)
+            first, second = [fault['label_matching'] for fault in result['faults']]
+            self.assertEqual(first['decision']['method'], 'explicit_classifier')
+            self.assertEqual(second['decision']['fallback_reason'], 'classifier_features_unknown_to_model')
+            match = json.loads((Path(tmp) / 'fault-1.matches.json').read_text())
+            self.assertTrue(match['fallback_used'])
+            self.assertEqual(match['decision']['fallback_reason'], second['decision']['fallback_reason'])

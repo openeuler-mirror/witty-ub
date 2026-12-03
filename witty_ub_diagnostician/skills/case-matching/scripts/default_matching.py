@@ -104,12 +104,12 @@ def verify_packaged_assets():
     return model['metadata'].get('model_id')
 
 
-def _predict_classifier(model, features, known_features):
+def _predict_classifier(model, features, known_features, scope='report'):
     decision=portable_classifier.predict(model,features)
     model_id=model['metadata'].get('model_id') or 'external-'+digest({
         'weights':model['coefficients'],'intercept':model['intercept']})[:12]
     view = model['view']
-    decision.update(method=CLASSIFIER_METHODS[view], model_id=model_id, model_scope='report')
+    decision.update(method=CLASSIFIER_METHODS[view], model_id=model_id, model_scope=scope)
     feature_count_field = 'known_numeric_features' if view == 'numeric_units' else 'known_classifier_features'
     decision[feature_count_field] = len(known_features)
     return decision
@@ -194,7 +194,8 @@ def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_iden
 
 def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,references=None,
           query_identities=(),excluded_sources=(),allow_classifier=True,fallback_reason=None,assets_dir=None,
-          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False):
+          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False,
+          scope='report',report_log_content_sha256=None):
     baseline_matching.validate_profile(profile)
     # Pin both assets once per prediction; an atomic activation cannot mix bundles.
     if assets_dir is None:assets_dir=model_registry.active_directory() or ASSETS
@@ -224,7 +225,8 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     hashes=sorted(f['sha256'] for f in context.get('provenance',{}).get('files',[]))
     fingerprint=digest(hashes) if hashes else None
     for source in references['sources']:
-        if fingerprint and source.get('log_content_sha256')==fingerprint:excluded.add(source['source_id'])
+        source_hash = source.get('log_content_sha256')
+        if source_hash and source_hash in (fingerprint, report_log_content_sha256):excluded.add(source['source_id'])
         if set(query_identities)&set(source.get('identity',[])):excluded.add(source['source_id'])
     base=cosine_matching.observed_vector(profile,structured,raw)
     all_features=extraction.vector('all_context_v2',base,context)
@@ -258,7 +260,7 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
             elif not known:
                 reason = f'{reason_prefix}_features_unknown_to_model'
             else:
-                decision = _predict_classifier(model, features, known)
+                decision = _predict_classifier(model, features, known, scope)
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:

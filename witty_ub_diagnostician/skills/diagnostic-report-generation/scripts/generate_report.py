@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Agent report workflow: fixed label policy, then the shared HTML renderer."""
 import argparse
+from collections import defaultdict
+from contextlib import ExitStack
 import copy
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 
 from fault_classification import (
     CLASSIFICATION_FIELDS,
@@ -103,13 +107,14 @@ def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_b
         result.pop('knowledge_matches', None)
     observed_payload = payload if faults else {**payload, 'faults': [payload]}
     query_identities = default_matching.identities(payload)
-    for index, target in targets:
+    if len(targets) > 1:
+        observations = _fault_observations(faults, log_dir)
+    else:
+        observations = [default_matching.observe(observed_payload, log_dir)]
+    for (index, target), (query, structured, raw, context) in zip(targets, observations):
         candidate_cases = cases
-        query, structured, raw = fixed_matching.extract_report(
-            observed_payload, log_dir, None if index is None else [index])
         stem = 'report' if index is None else f'fault-{index}'
-        for suffix, value in [('.json', query), ('.structured.json', structured), ('.raw.json', raw)]:
-            (work_dir/(stem+suffix)).write_text(json.dumps(value, ensure_ascii=False, indent=2)+'\n')
+        hashes = _write_evidence(work_dir, stem, query, structured, raw, context)
         if cases is not None:
             if classifier_model is not None:
                 from classifier_matching import match as classify
@@ -125,24 +130,17 @@ def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_b
             matched = json.loads((work_dir/(stem+'.matches.json')).read_text())
             candidate_cases = matched['case_envelopes']
             if classifier_model is not None:
-                from classifier_matching import features
-                import feature_vectors,portable_classifier
-                model=json.loads(Path(classifier_model).read_text()) if isinstance(classifier_model,(str,Path)) else classifier_model
-                if model.get('metadata',{}).get('feature_version')!=feature_vectors.VERSION:
-                    raise ValueError('Classifier feature version mismatch')
-                if matched['decision']['method'] not in ('empty','misoperation_rule','user_usage_rule'):
-                    decision=portable_classifier.predict(model,features(query,structured,raw,matched['candidates'],model['view']))
-                    decision.update(method='explicit_classifier',model_id=model['metadata']['model_id'],policy='all-feature-classifier-v1')
-                    matched.update(decision=decision,policy='all-feature-classifier-v1')
-                    matched.pop('knowledge_candidates', None)
+                from classifier_matching import apply_classifier
+                matched = apply_classifier(matched, query, structured, raw, classifier_model)
         target['label_matching'] = {'policy': matched['policy'], 'decision': _audit_decision(matched['decision']),
             'retrieval_decision': _audit_decision(matched.get('retrieval_decision')), 'evidence_prefix': stem,
             'scope': 'fault' if index is not None else 'report',
-            'observation_hashes': {suffix: hashlib.sha256((work_dir/(stem+suffix)).read_bytes()).hexdigest()
-                                   for suffix in ('.json', '.structured.json', '.raw.json')},
+            'fallback_used': matched.get('fallback_used', False),
+            'observation_hashes': hashes,
             'log_files': raw.get('provenance', {}).get('files', [])}
         _apply_label(target, matched, candidate_cases, query_identities)
         _apply_knowledge_matches(target, matched, candidate_cases)
+        (work_dir/(stem+'.matches.json')).write_text(json.dumps(matched, ensure_ascii=False, indent=2)+'\n')
     update_incident_classification(result)
     return result
 
@@ -241,8 +239,52 @@ def _apply_label(target, matched, cases, query_identities):
     }
 
 
+def _fault_trace_ids(fault):
+    anchors = list(fault.get('evidence_traces') or [])
+    for stage in (fault.get('latency') or {}).get('stages') or []:
+        features = stage.get('features') or []
+        for feature in [features] if isinstance(features, dict) else features:
+            anchors.extend(feature.get('top_traces') or [])
+    return sorted({a['trace_id'] for a in anchors if isinstance(a, dict)
+                   and isinstance(a.get('trace_id'), str) and a['trace_id'].strip()})
+
+
+def _fault_observations(faults, log_dir):
+    """Partition original log rows by cited trace before running the shared extractors."""
+    trace_ids = [_fault_trace_ids(fault) for fault in faults]
+    owners = defaultdict(list)
+    for index, ids in enumerate(trace_ids):
+        for trace_id in ids:
+            owners[trace_id.encode()].append(index)
+    with TemporaryDirectory() as tmp:
+        directories = [Path(tmp) / str(index) for index in range(len(faults))]
+        files = (sorted(p for p in Path(log_dir).rglob('*') if p.is_file() and p.name.endswith(('.log', '.log.gz')))
+                 if owners and log_dir is not None else [])
+        for source in files:
+            relative = source.relative_to(log_dir)
+            opener = gzip.open if source.suffix == '.gz' else open
+            with opener(source, 'rb') as stream, ExitStack() as stack:
+                outputs = {}
+                for row in stream:
+                    fields = row.split(b'|', 7)
+                    if len(fields) != 8:
+                        continue
+                    for index in owners.get(fields[5].strip(), ()):
+                        if index not in outputs:
+                            path = directories[index] / relative
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            outputs[index] = stack.enter_context(opener(path, 'wb'))
+                        outputs[index].write(row)
+
+        for fault, ids, directory in zip(faults, trace_ids, directories):
+            observations = default_matching.observe({'faults': [fault]}, directory if directory.exists() else None)
+            context = observations[3]
+            context['provenance']['trace_filter'] = ids
+            yield observations
+
+
 def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,classifier_model=None):
-    """Report-level classifier inference plus observable cosine fallback/reference."""
+    """Classify each fault from its own observations, with a report-wide audit record."""
     if cases is not None:
         cases = [match_cases.case_for_matching(case) for case in cases]
     model=classifier_model
@@ -273,9 +315,18 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
         decision_cases = [case for case in knowledge_cases or []
                           if case.get('status') == 'confirmed' and case.get('verification_closed')]
     query_identities = default_matching.identities(payload)
-    matched=default_matching.match(profile,decision_cases,structured,raw,context,model=model,assets_dir=assets_dir,
-                                    query_identities=query_identities,knowledge_cases=knowledge_cases,
-                                    include_catalog_candidates=len(targets) == 1)
+    report_files = context['provenance']['files']
+    report_hash = default_matching.digest(sorted(f['sha256'] for f in report_files)) if report_files else None
+
+    def match_observations(observations, scope, include_catalog):
+        query, observed, raw_logs, mined = observations
+        return default_matching.match(
+            query, decision_cases, observed, raw_logs, mined, model=model, assets_dir=assets_dir,
+            query_identities=query_identities, knowledge_cases=knowledge_cases,
+            scope=scope, report_log_content_sha256=report_hash, include_catalog_candidates=include_catalog,
+        )
+
+    matched = match_observations((profile, structured, raw, context), 'report', len(targets) == 1)
     (directory/'report.matches.json').write_text(json.dumps(matched,ensure_ascii=False,indent=2)+'\n')
     result['label_matching']=_matching_record(matched,'report','report',hashes,raw)
     if len(targets)==1:
@@ -284,14 +335,12 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
         _apply_label(target, matched, knowledge_cases, query_identities)
         _apply_knowledge_matches(target,matched,knowledge_cases)
     else:
-        for index,target in targets:
-            query,observed,_=fixed_matching.extract_report(payload,None,[index])
-            query['log_semantic_profile']=profile['log_semantic_profile'];observed['log']=structured['log']
-            stem=f'fault-{index}';fault_hashes=_write_evidence(directory,stem,query,observed,raw,context)
-            fault_match=default_matching.match(query,decision_cases,observed,raw,context,allow_classifier=False,
-                fallback_reason='multiple_faults_require_fault_scoped_evidence',assets_dir=assets_dir,
-                query_identities=query_identities,knowledge_cases=knowledge_cases,include_catalog_candidates=True)
-            target['label_matching']=_matching_record(fault_match,'fault_profile_with_shared_report_logs',stem,fault_hashes,raw)
+        for index, observations in enumerate(_fault_observations(faults, log_dir)):
+            target = faults[index]
+            stem = f'fault-{index}'
+            fault_hashes = _write_evidence(directory, stem, *observations)
+            fault_match = match_observations(observations, 'fault', True)
+            target['label_matching'] = _matching_record(fault_match, 'fault', stem, fault_hashes, observations[2])
             _apply_label(target, fault_match, knowledge_cases, query_identities)
             _apply_knowledge_matches(target,fault_match,knowledge_cases)
             (directory/(stem+'.matches.json')).write_text(json.dumps(fault_match,ensure_ascii=False,indent=2)+'\n')
