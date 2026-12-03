@@ -24,7 +24,7 @@ import sys
 import tempfile
 import uuid
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -103,6 +103,7 @@ class ImportOptions:
     # 一线采集的真实数据可能缺字段：显式允许后，校验失败降级渲染、
     # 缺必填摘要的结论仍然建案，缺什么由 data_quality 记录，不静默丢弃。
     allow_incomplete: bool = False
+    max_zip_entries: int = MAX_ZIP_ENTRIES
 
 
 @dataclass(slots=True)
@@ -263,7 +264,9 @@ def _junk_entry(name: str) -> bool:
     )
 
 
-def collect_json_entries(source: Path) -> list[ImportEntry]:
+def collect_json_entries(
+    source: Path, *, max_zip_entries: int = MAX_ZIP_ENTRIES
+) -> list[ImportEntry]:
     """Return the JSON entries of a file or zip, rejecting unsafe archives."""
     if not source.is_file():
         raise ImportSourceError("source_not_found", str(source))
@@ -283,8 +286,8 @@ def collect_json_entries(source: Path) -> list[ImportEntry]:
     except (OSError, zipfile.BadZipFile) as exc:
         raise ImportSourceError("zip_invalid", str(exc)) from exc
     with archive:
-        if len(archive.infolist()) > MAX_ZIP_ENTRIES:
-            raise ImportSourceError("zip_too_many_entries", str(MAX_ZIP_ENTRIES))
+        if len(archive.infolist()) > max_zip_entries:
+            raise ImportSourceError("zip_too_many_entries", str(max_zip_entries))
         for info in archive.infolist():
             if info.is_dir() or _junk_entry(info.filename):
                 continue
@@ -294,10 +297,6 @@ def collect_json_entries(source: Path) -> list[ImportEntry]:
                 raise ImportSourceError("zip_entry_traversal", info.filename)
             if stat.S_ISLNK(info.external_attr >> 16):
                 raise ImportSourceError("zip_entry_symlink", info.filename)
-            if len(entries) >= MAX_ZIP_ENTRIES:
-                raise ImportSourceError(
-                    "zip_too_many_entries", str(MAX_ZIP_ENTRIES)
-                )
             if info.file_size > MAX_ITEM_BYTES:
                 raise ImportSourceError("item_too_large", info.filename)
             # Read one byte past the cap so a forged header cannot blow memory.
@@ -807,17 +806,9 @@ async def import_reports(
         raise ValueError("导入人不能为空")
     if len(oper) > 64:
         raise ValueError("导入人最多 64 个字符")
-    options = ImportOptions(
-        operator=oper,
-        source_name=options.source_name,
-        declared_verified=options.declared_verified,
-        build_cases=options.build_cases,
-        keep_draft=options.keep_draft,
-        index=options.index,
-        allow_incomplete=options.allow_incomplete,
-    )
+    options = replace(options, operator=oper)
 
-    entries = collect_json_entries(source)
+    entries = collect_json_entries(source, max_zip_entries=options.max_zip_entries)
     batch_id = f"rib_{local_now():%Y%m%d%H%M%S}_{uuid.uuid4().hex[:8]}"
     await ReportImportPGManager.create_batch(
         batch_id=batch_id,

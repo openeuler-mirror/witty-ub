@@ -40,6 +40,7 @@ from latency.services.report_import import (
 logger = logging.getLogger(__name__)
 
 STATE_VERSION = 1
+MAX_BUILTIN_ZIP_ENTRIES = 2000
 # One built-in sync at a time across replicas; released with the transaction.
 ARCHIVE_LOCK_KEY = 0x57554B42
 DEFAULT_SOURCE_NAME = "内置定界报告"
@@ -207,6 +208,7 @@ async def sync_builtin_reports(
             # 一线运维沉淀的真实报告，字段不全都属于可接受的采集差异：
             # 放行后缺失项会写进案例的适用范围，不静默丢弃。
             allow_incomplete=True,
+            max_zip_entries=MAX_BUILTIN_ZIP_ENTRIES,
         ),
     )
     active_ids = [
