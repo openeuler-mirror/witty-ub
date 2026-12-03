@@ -20,7 +20,7 @@ import model_registry
 POLICY='numeric-units-classifier-cosine-fallback-v1'
 ASSETS=Path(__file__).resolve().parents[1]/'assets/default_label_policy'
 CLASSIFIER_METHODS = {'numeric_units': 'numeric_units_classifier', 'all_context_v2': 'all_context_classifier'}
-COMPONENT_LABELS = (*feature_vectors.LABELS, 'URMA故障', 'UDMA故障')
+COMPONENT_LABELS = feature_vectors.COMPONENT_LABELS
 
 
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -36,7 +36,8 @@ def load_file(path,expected_sha=None):
 
 def asset(kind,assets_dir=None):
     directory=Path(assets_dir) if assets_dir is not None else model_registry.active_directory() or ASSETS
-    manifest=load_file(str(directory/'manifest.json'))
+    # Packaged assets can be refreshed in place. Cache the payloads by their verified hash.
+    manifest=json.loads((directory/'manifest.json').read_bytes())
     if manifest.get('feature_version',extraction.VERSION)!=extraction.VERSION:
         raise ValueError('Runtime asset feature version mismatch')
     for name,expected in manifest.get('extractor_sha256',{}).items():
@@ -62,6 +63,11 @@ def identities(payload):
     return sorted(set(values))
 
 
+def report_observation_key(payload):
+    """Bind frozen features to both the source identity and the report evidence."""
+    return digest([identities(payload), fixed_matching.extract_report(payload)[:2]])
+
+
 def observe(payload,log_dir=None):
     profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
     context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
@@ -78,8 +84,7 @@ def validate_model(model):
     rows=1 if len(classes)==2 else len(classes)
     if len(weights)!=rows or len(intercept)!=rows or any(len(w)!=len(names) for w in weights):
         raise ValueError('Invalid numeric classifier dimensions')
-    allowed_labels = feature_vectors.LABELS if view == 'numeric_units' else COMPONENT_LABELS
-    if len(classes)<2 or len(set(classes))!=len(classes) or not set(classes)<=set(allowed_labels):
+    if len(classes)<2 or len(set(classes))!=len(classes) or not set(classes)<=set(COMPONENT_LABELS):
         raise ValueError('Classifier label scope mismatch')
     if any(not math.isfinite(v) for w in weights for v in w) or any(not math.isfinite(v) for v in intercept):
         raise ValueError('Invalid numeric classifier coefficients')
@@ -91,15 +96,20 @@ def verify_packaged_assets():
     validate_model(model)
     if asset('cosine_bank', ASSETS)['schema_version'] != cosine_matching.VERSION:
         raise ValueError('Unsupported cosine reference bank')
+    manifest = json.loads((ASSETS/'manifest.json').read_bytes())
+    if 'report_observations' in manifest['files']:
+        observations = asset('report_observations', ASSETS)
+        if len(observations) != manifest['files']['report_observations']['reports']:
+            raise ValueError('Incomplete packaged report observations')
     return model['metadata'].get('model_id')
 
 
-def _predict_classifier(model, features, known_features):
+def _predict_classifier(model, features, known_features, scope='report'):
     decision=portable_classifier.predict(model,features)
     model_id=model['metadata'].get('model_id') or 'external-'+digest({
         'weights':model['coefficients'],'intercept':model['intercept']})[:12]
     view = model['view']
-    decision.update(method=CLASSIFIER_METHODS[view], model_id=model_id, model_scope='report')
+    decision.update(method=CLASSIFIER_METHODS[view], model_id=model_id, model_scope=scope)
     feature_count_field = 'known_numeric_features' if view == 'numeric_units' else 'known_classifier_features'
     decision[feature_count_field] = len(known_features)
     return decision
@@ -184,7 +194,8 @@ def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_iden
 
 def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,references=None,
           query_identities=(),excluded_sources=(),allow_classifier=True,fallback_reason=None,assets_dir=None,
-          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False):
+          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False,
+          scope='report',report_log_content_sha256=None):
     baseline_matching.validate_profile(profile)
     # Pin both assets once per prediction; an atomic activation cannot mix bundles.
     if assets_dir is None:assets_dir=model_registry.active_directory() or ASSETS
@@ -214,7 +225,8 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     hashes=sorted(f['sha256'] for f in context.get('provenance',{}).get('files',[]))
     fingerprint=digest(hashes) if hashes else None
     for source in references['sources']:
-        if fingerprint and source.get('log_content_sha256')==fingerprint:excluded.add(source['source_id'])
+        source_hash = source.get('log_content_sha256')
+        if source_hash and source_hash in (fingerprint, report_log_content_sha256):excluded.add(source['source_id'])
         if set(query_identities)&set(source.get('identity',[])):excluded.add(source['source_id'])
     base=cosine_matching.observed_vector(profile,structured,raw)
     all_features=extraction.vector('all_context_v2',base,context)
@@ -248,7 +260,7 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
             elif not known:
                 reason = f'{reason_prefix}_features_unknown_to_model'
             else:
-                decision = _predict_classifier(model, features, known)
+                decision = _predict_classifier(model, features, known, scope)
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:

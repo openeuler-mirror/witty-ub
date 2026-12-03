@@ -30,7 +30,7 @@ latency_components/operation/log_semantic_profile`。不接受GT、根因、标�
 
 LOO调用方先过滤源报告及同一日志的所有版本，再调用`baseline_matching.rank`。
 CLI支持多次`--exclude-source-id`，但调用方仍须发现同日志别名；不要声称这个参数自动发现了全部重复。
-`Coordinator故障`、`UB管控面故障`候选不参与本地基线。线上案例确认和应用性核对仍按主SKILL执行。
+本地基线保留 Coordinator 候选。线上案例确认和应用性核对仍按主SKILL执行。
 
 ## 候选评分和历史K4对照
 

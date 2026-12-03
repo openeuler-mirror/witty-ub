@@ -17,6 +17,7 @@ import threading
 
 HERE = Path(__file__).resolve().parent
 VERSION = 'legacy-evidence-v1'
+# Used by the audit of the archived five-class dataset.
 CONTROL = {'Coordinator故障', 'UB管控面故障'}
 CODE = re.compile(r'-?\d+(?:\s*[,/]\s*-?\d+)*')
 MODE_PART = r'[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}'
@@ -165,7 +166,7 @@ def rank_base(query, cases, *, semantic_enabled=True, prior_enabled=True):
     validate_profile(query)
     if len({c['id'] for c in cases}) != len(cases):
         raise ValueError('重复候选 ID')
-    cases = [c for c in cases if c['label'] not in CONTROL]
+    cases = [c for c in cases if c['label'] != 'UB管控面故障']
     matches = []
     for case in cases:
         validate_profile(case['profile'])

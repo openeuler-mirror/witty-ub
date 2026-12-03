@@ -19,6 +19,7 @@ from latency.services.builtin_reports import (
     sync_builtin_reports,
     sync_builtin_reports_locked,
 )
+from latency.services.report_import import collect_json_entries
 
 OLD_ID = "report_hist_" + "a" * 64
 NEW_ID = "report_hist_" + "b" * 64
@@ -41,6 +42,7 @@ def env(tmp_path, monkeypatch):
         calls.append(source)
         assert options.declared_verified is True
         assert options.build_cases is True
+        assert options.max_zip_entries == module.MAX_BUILTIN_ZIP_ENTRIES
         return SimpleNamespace(
             items=[_item("one.json", NEW_ID), _item("two.json", None, "duplicate")],
             summary={"imported": 1, "duplicate": 1, "failed": 0},
@@ -55,6 +57,12 @@ def env(tmp_path, monkeypatch):
     return SimpleNamespace(
         archive=archive, state_path=state_path, calls=calls, tmp_path=tmp_path
     )
+
+
+def test_shipped_archive_fits_builtin_import_limits():
+    repo_root = Path(__file__).resolve().parents[4]
+    archive = repo_root / "data/builtin-reports/builtin-diagnostic-reports.zip"
+    assert collect_json_entries(archive, max_zip_entries=module.MAX_BUILTIN_ZIP_ENTRIES)
 
 
 async def test_unchanged_archive_is_skipped_without_import(env):

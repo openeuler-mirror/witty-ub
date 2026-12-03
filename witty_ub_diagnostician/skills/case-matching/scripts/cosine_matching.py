@@ -1,16 +1,16 @@
 """All-feature cosine K4, using observed reference vectors; standard library only."""
 import math
 import baseline_matching
+import feature_vectors
 
 VERSION='all-context-cosine-bank-v1'
-MODEL_LABELS = ('OS故障', 'SDK故障', 'Worker故障', '容器故障', '硬件故障')
+MODEL_LABELS = feature_vectors.COMPONENT_LABELS
 
 
 def _source(case):return case.get('source_id') or case['id']
 
 
 def observed_vector(profile,structured=None,raw=None):
-    import feature_vectors
     if structured is None:
         from enhanced_matching import extract_report
 

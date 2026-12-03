@@ -2,10 +2,12 @@ import asyncio
 import copy
 from contextlib import asynccontextmanager
 import gzip
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import pytest
 from fastapi import FastAPI
@@ -25,6 +27,72 @@ def sample(item):
     return {'source_id':item['report_id'],'identity':['kb_id:'+item['kb_id']],
         'labels':[item['first_level_label']],'vector':{'mined2:numeric_units:duration':2.},
         'cases':[{'id':item['id'],'source_id':item['report_id'],'label':item['first_level_label']}]}
+
+
+def test_archive_has_verified_observations_for_every_report():
+    rt = module.runtime()
+    archive = Path(__file__).resolve().parents[4] / 'data/builtin-reports/builtin-diagnostic-reports.zip'
+    entry = json.loads((rt.ASSETS/'manifest.json').read_bytes())['files']['report_observations']
+    assert entry['archive_sha256'] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    observations = rt.asset('report_observations', rt.ASSETS)
+    keys = set()
+    with ZipFile(archive) as reports:
+        for name in reports.namelist():
+            if not name.endswith('.json'):
+                continue
+            report = json.loads(reports.read(name))
+            key = rt.report_observation_key(report)
+            assert key not in keys
+            keys.add(key)
+            sample = module.packaged_sample(report, rt, observations)
+            assert sample['observation_source'] == 'packaged_report_snapshot'
+            assert any(v for k, v in sample['vector'].items() if k.startswith('mined2:numeric_units:'))
+    assert keys == observations.keys()
+
+
+@pytest.mark.asyncio
+async def test_retraining_replaces_cached_seed_features_and_uses_confirmed_label(tmp_path, monkeypatch):
+    from latency.services.report_review import ReportReviewService
+
+    rt = module.runtime()
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    item = case(label='UDMA故障')
+    payload = {'basic_info': {'kb_name': 'example'},
+               'faults': [{'id': 'F01', 'conclusion': {'first_level_label': 'UDMA故障'}}]}
+    snap = SimpleNamespace(payload=payload, html=tmp_path/'report.html', sidecar_hash='hash')
+    monkeypatch.setattr(ReportReviewService, 'require_confirmed', AsyncMock(return_value=snap))
+    observations = {rt.report_observation_key(payload): {
+        'vector': {'mined2:numeric_units:elapsed': 42}, 'log_content_sha256': 'new-content'}}
+    def asset(kind, _):
+        return observations if kind == 'report_observations' else {'sources': []}
+    monkeypatch.setattr(rt, 'asset', asset)
+    key = module.fingerprint({'report': item['report_id'], 'hash': 'hash', 'features': rt.extraction.VERSION})
+    (tmp_path/'samples').mkdir()
+    with gzip.open(tmp_path/'samples'/(key+'.json.gz'), 'wt') as stream:
+        json.dump({'observation_source': 'packaged_verified_snapshot', 'vector': {}}, stream)
+    additions, skipped = await Service.samples([item])
+    assert not skipped and len(additions) == 1
+    assert additions[0]['log_content_sha256'] == 'new-content' and additions[0]['labels'] == ['UDMA故障']
+    payload['basic_info']['operation'] = 'SET'
+    assert module.packaged_sample(payload, rt, observations) is None
+    del payload['basic_info']['operation']
+    payload['basic_info']['kb_name'] = 'different-source'
+    assert module.packaged_sample(payload, rt, observations) is None
+
+
+def test_observation_upgrade_triggers_retraining_without_case_edits(tmp_path, monkeypatch):
+    rt = module.runtime()
+    monkeypatch.setattr(rt, 'ASSETS', tmp_path)
+    path = tmp_path/'manifest.json'
+    files = {'cosine_bank': {'sha256': 'same-bank'}}
+    path.write_text(json.dumps({'files': files}))
+    legacy = module.dataset_fingerprint([case()])
+    files['report_observations'] = {'sha256': 'first'}
+    path.write_text(json.dumps({'files': files}))
+    first = module.dataset_fingerprint([case()])
+    files['report_observations']['sha256'] = 'second'
+    path.write_text(json.dumps({'files': files}))
+    assert len({legacy, first, module.dataset_fingerprint([case()])}) == 3
 
 
 @pytest.fixture
@@ -185,7 +253,7 @@ def test_runtime_loads_new_versions_and_pins_model_and_bank(tmp_path,monkeypatch
 @pytest.mark.parametrize('labels,reason',[
     ([], '独立来源 0 个'),
     (['Worker故障']*20,'至少需要两类'),
-    (['Worker故障']*19+['硬件故障'],'每个已出现类别'),
+    (['Worker故障']*19+['硬件故障'],'两类各有 5 个独立来源'),
     (['Worker故障']*5+['硬件故障']*5,'至少需要 20 个'),
 ])
 def test_insufficient_corpus_exports_only_current_k4_not_old_classifier(tmp_path,monkeypatch,labels,reason):
@@ -260,6 +328,34 @@ async def test_missing_verification_is_skipped_before_reading_observation(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('missing_label', [None, '', '  '])
+async def test_multifault_report_keeps_labeled_case(tmp_path, monkeypatch, missing_label):
+    from latency.services.report_review import ReportReviewService
+
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    f01 = case(label='硬件故障')
+    f02 = {**f01, 'id': 'c2', 'source_fault_id': 'F02', 'first_level_label': missing_label}
+    payload = {'faults': [{'id': 'F01', 'conclusion': {'first_level_label': '硬件故障'}},
+                          {'id': 'F02', 'conclusion': {'first_level_label': missing_label}}]}
+    snapshot = SimpleNamespace(payload=payload, sidecar_hash='hash')
+    monkeypatch.setattr(ReportReviewService, 'require_confirmed', AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(module, 'sidecar_sample', lambda *_: {
+        'identity': ['kb_id:kb-c1'], 'vector': {'mined2:numeric_units:duration': 2}})
+
+    samples, skipped = await Service.samples([f02, f01])
+    assert skipped == [{'case_id': 'c2', 'reason': '一级标签缺失'}]
+    assert len(samples) == 1 and samples[0]['labels'] == ['硬件故障']
+    assert [(c['id'], c['source_fault_id']) for c in samples[0]['cases']] == [('c1', 'F01')]
+
+    # A labeled fault in the confirmed snapshot still needs a matching confirmed case.
+    payload['faults'][1]['conclusion']['first_level_label'] = 'UDMA故障'
+    samples, skipped = await Service.samples([f02, f01])
+    assert not samples
+    assert skipped == [{'case_id': 'c2', 'reason': '一级标签缺失'},
+                       {'case_id': 'c1', 'reason': '多故障报告尚未全部确认'}]
+
+
+@pytest.mark.asyncio
 async def test_incomplete_multifault_report_cannot_be_used_as_global_training_row(tmp_path,monkeypatch):
     from latency.services.report_review import ReportReviewService
     monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR',str(tmp_path))
@@ -290,3 +386,54 @@ async def test_crash_after_publication_recovers_status_without_retraining(traini
     state=Service._read();state.update(status='training',trained_fingerprint=None);Service._write(state)
     await Service.reconcile()
     assert (await Service.status())['status']=='ready' and len(env.builds)==1
+
+
+@pytest.mark.asyncio
+async def test_all_dictionary_components_reach_training_and_k4(tmp_path, monkeypatch):
+    from latency.services.label_taxonomy import load_taxonomy
+    from latency.services.report_review import ReportReviewService
+
+    rt = module.runtime()
+    labels = rt.COMPONENT_LABELS
+    taxonomy = load_taxonomy()
+    assert set(labels) == set(taxonomy.first_levels)
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    seed = {'sources': [], 'cases': []}
+    cases = []
+    snapshots = {}
+    vectors = {}
+    for index, label in enumerate(labels):
+        signal = f'mined2:numeric_units:measurement_{index}'
+        # A small class can participate alongside established classes.
+        for replica in range(3 if label == 'UDMA故障' else 5):
+            item = case(f'{index}-{replica}', label)
+            cases.append(item)
+            fault = {'id': 'F01', 'conclusion': {'first_level_label': label,
+                                                  'second_level_label': sorted(taxonomy.pairs[label])[0]}}
+            snapshots[item['report_id']] = SimpleNamespace(payload={'faults': [fault]}, sidecar_hash='hash', report_id=item['report_id'])
+            vectors[item['report_id']] = {
+                'vector': {signal: 1.0}, 'identity': [item['id']], 'log_content_sha256': item['id'],
+            }
+
+    async def snapshot(report_id, expected_hash):
+        return snapshots[report_id]
+
+    monkeypatch.setattr(ReportReviewService, 'require_confirmed', snapshot)
+    monkeypatch.setattr(module, 'sidecar_sample', lambda snap, _: vectors[snap.report_id])
+    additions, skipped = await Service.samples(cases)
+    assert len(additions) == len(cases) and not skipped
+    with monkeypatch.context() as patch:
+        patch.setattr(rt, 'asset', lambda *args: seed)
+        result = module.train_bundle(additions, set(), 'all-components')
+    directory = result['directory']
+    model = rt.asset('numeric_classifier', directory)
+    assert set(model['classes']) == set(labels)
+    profile = {'schema_version': 'legacy-evidence-v1', 'status_codes': [], 'failure_mode_ids': [],
+               'latency_components': [], 'operation': None, 'log_semantic_profile': {}}
+    for index, label in enumerate(labels):
+        context = rt.unknown_context()
+        context['families']['numeric_units'] = {f'measurement_{index}': 1.0}
+        result = rt.match(profile, context=context, assets_dir=directory)
+        assert (result['decision']['method'], result['decision']['label']) == ('numeric_units_classifier', label)
+        assert result['retrieval_decision']['label'] == label
+        assert rt.match(profile, context=context, assets_dir=directory, allow_classifier=False)['decision']['label'] == label

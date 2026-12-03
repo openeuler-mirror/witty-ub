@@ -49,16 +49,15 @@ def now():return local_now().isoformat(timespec='seconds')
 
 def dataset_fingerprint(cases):
     rt=runtime()
-    manifest_bytes = (rt.ASSETS/'manifest.json').read_bytes()
-    manifest = json.loads(manifest_bytes)
-    # Case retraining uses the reference bank as its seed. A bundled weight refresh is separate.
-    reference_seed = manifest.get('reference_training_seed', {})
-    bank_sha = manifest.get('files', {}).get('cosine_bank', {}).get('sha256')
-    legacy_seed = reference_seed.get('legacy_manifest_sha256') if reference_seed.get('bank_sha256') == bank_sha else None
-    seed = legacy_seed or hashlib.sha256(manifest_bytes).hexdigest()
-    return fingerprint({'cases':cases,'features':rt.extraction.VERSION,
-        'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS],
-        'seed_manifest':seed})
+    manifest = json.loads((rt.ASSETS/'manifest.json').read_bytes())
+    # Online training starts from reference observations, independent of the bundled weights.
+    inputs = {'cases':cases,'features':rt.extraction.VERSION,
+        'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
+        'skip_unlabeled_faults_individually': True,
+        'reference_bank':manifest['files']['cosine_bank']['sha256']}
+    if 'report_observations' in manifest['files']:
+        inputs['report_observations'] = manifest['files']['report_observations']['sha256']
+    return fingerprint(inputs)
 
 
 class FaultClassifierService:
@@ -212,13 +211,21 @@ class FaultClassifierService:
         from latency.services.label_taxonomy import fault_case_labels
         from latency.database.managers.log_file import LogFilePGManager
         groups={};skipped=[];samples=[];rt=runtime()
-        for case in cases:groups.setdefault(case.get('report_id') or 'independent:'+case['id'],[]).append(case)
+        manifest = json.loads((rt.ASSETS/'manifest.json').read_bytes())
+        observations = {}
+        if 'report_observations' in manifest['files']:
+            observations = await asyncio.to_thread(rt.asset, 'report_observations', rt.ASSETS)
+        for case in cases:
+            if not (case.get('first_level_label') or '').strip():
+                skipped.append({'case_id': case['id'], 'reason': '一级标签缺失'})
+                continue
+            groups.setdefault(case.get('report_id') or 'independent:'+case['id'], []).append(case)
         for report_id,items in groups.items():
             try:
                 if report_id.startswith('independent:'):raise ValueError('无可追溯的源报告')
                 if not all(c.get('label_verified') for c in items):raise ValueError('定界结论尚未完成检验')
                 labels={c['first_level_label'] for c in items}
-                if not labels or None in labels or not labels<=set(rt.feature_vectors.LABELS):raise ValueError('一级标签缺失或不在五类范围')
+                if not labels<=set(rt.COMPONENT_LABELS):raise ValueError('一级标签不在故障组件范围')
                 hashes={c['source_sidecar_hash'] for c in items}
                 if len(hashes)!=1 or None in hashes:raise ValueError('来源报告版本不一致')
                 snapshot=await ReportReviewService.require_confirmed(report_id,next(iter(hashes)))
@@ -227,16 +234,20 @@ class FaultClassifierService:
                 if faults and any(c['source_fault_id'] not in faults or
                     fault_case_labels(faults[c['source_fault_id']])[0]!=c['first_level_label'] for c in items):
                     raise ValueError('案例分类与已确认的故障快照不一致')
-                required={f['id'] for f in payload.get('faults',[]) if fault_case_labels(f)[0] in rt.feature_vectors.LABELS}
+                required={f['id'] for f in payload.get('faults',[]) if fault_case_labels(f)[0] in rt.COMPONENT_LABELS}
                 if not required<={c['source_fault_id'] for c in items}:raise ValueError('多故障报告尚未全部确认')
                 key=fingerprint({'report':report_id,'hash':snapshot.sidecar_hash,'features':rt.extraction.VERSION})
                 cache=rt.model_registry.model_root()/'samples'/(key+'.json.gz')
+                sample = None
                 if cache.exists():
                     with gzip.open(cache,'rt') as stream:sample=json.load(stream)
-                else:
+                    # Older versions cached the seed bank's vectors under the report hash alone.
+                    if observations and sample.get('observation_source') == 'packaged_verified_snapshot':
+                        sample = None
+                if sample is None:
                     sample=await asyncio.to_thread(sidecar_sample,snapshot,rt)
                     if sample is None:
-                        sample=await asyncio.to_thread(packaged_sample,payload,rt)
+                        sample=await asyncio.to_thread(packaged_sample,payload,rt,observations)
                     if sample is None:
                         log_ids=set(x for c in items for x in c.get('source_log_ids') or [])
                         basic=payload.get('basic_info') or {}
@@ -249,8 +260,9 @@ class FaultClassifierService:
                             paths=[Path(p) for _,p in await LogFilePGManager.list_log_file_paths(basic['kb_id'])]
                         if len(paths)!=1 or not paths[0].is_dir():raise ValueError('缺少可读取的唯一原始日志目录或数值观测快照')
                         sample=await asyncio.to_thread(observe_sample,payload,paths[0],rt)
-                    cache.parent.mkdir(parents=True,exist_ok=True)
-                    with gzip.open(cache,'wt') as stream:json.dump(sample,stream,ensure_ascii=False)
+                    if not sample.get('observation_source'):
+                        cache.parent.mkdir(parents=True,exist_ok=True)
+                        with gzip.open(cache,'wt') as stream:json.dump(sample,stream,ensure_ascii=False)
                 sample={**sample,'source_id':'report:'+report_id,'labels':sorted(labels),
                     'cases':[{'id':c['id'],'label':c['first_level_label'],'source_id':'report:'+report_id,
                               'identity':sample['identity'],'source_fault_id':c['source_fault_id']} for c in items]}
@@ -292,10 +304,14 @@ def sidecar_sample(snapshot,rt):
         'log_content_sha256':rt.digest(sorted(f['sha256'] for f in context['provenance']['files']))}
 
 
-def packaged_sample(payload,rt):
-    """Only reuse real seed observations for the same source and unchanged evidence."""
+def packaged_sample(payload,rt,observations):
+    """Prefer the archive's verified observations, then try historical seed sources."""
     identities=set(rt.identities(payload))
     if not identities:return None
+    if observations:
+        snapshot = observations.get(rt.report_observation_key(payload))
+        if snapshot is not None:
+            return {**snapshot, 'identity':sorted(identities), 'observation_source':'packaged_report_snapshot'}
     expected=rt.digest(rt.fixed_matching.extract_report(payload)[:2])
     matches=[s for s in rt.asset('cosine_bank',rt.ASSETS)['sources'] if
              identities&set(s.get('identity',[])) and s.get('report_observation_fingerprint')==expected]
@@ -340,9 +356,8 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
             sorted({label for s in training_sources for label in s['labels']})}
     reasons=[]
     if len(training_sources)<MIN_TRAINING_REPORTS:reasons.append(f'独立来源 {len(training_sources)} 个，至少需要 {MIN_TRAINING_REPORTS} 个')
-    if len(counts)<2:reasons.append('至少需要两类有效标签')
-    rare={k:v for k,v in counts.items() if v<MIN_REPORTS_PER_CLASS}
-    if rare:reasons.append(f'每个已出现类别至少需要 {MIN_REPORTS_PER_CLASS} 个独立来源，当前 '+str(rare))
+    if sum(count >= MIN_REPORTS_PER_CLASS for count in counts.values()) < 2:
+        reasons.append(f'至少需要两类各有 {MIN_REPORTS_PER_CLASS} 个独立来源，当前 {counts}')
     reason='；'.join(reasons) or None
     version=version or local_now().strftime('%Y%m%d%H%M%S')+'-'+uuid.uuid4().hex[:10]
     if reason:return publish_bundle(rt,None,sources,cases,managed,dataset_fingerprint,version,counts,reason)

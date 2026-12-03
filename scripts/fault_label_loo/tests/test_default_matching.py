@@ -219,17 +219,71 @@ class DefaultPolicyTests(unittest.TestCase):
         self.assertEqual(result['candidates'],[])
         self.assertIn('history',result['excluded_source_ids'])
 
-    def test_multifault_keeps_report_prediction_and_uses_fault_cosine_fallback(self):
-        q,s,r,c,model,bank=fixtures();data=report_data()
-        second=copy.deepcopy(data['faults'][0]);second.update(id='F02',role='secondary');data['faults'].append(second)
-        def assets(kind,*args):return model if kind=='numeric_classifier' else bank
-        with tempfile.TemporaryDirectory() as tmp,patch.object(engine,'observe',return_value=(q,s,r,c)),patch.object(engine,'asset',side_effect=assets):
-            result=generate_report.label_report(data,work_dir=Path(tmp))
-        self.assertEqual(result['label_matching']['decision']['label'],'硬件故障')
-        for fault in result['faults']:
-            self.assertEqual(fault['conclusion']['component'],'Worker故障')
-            self.assertEqual(fault['label_matching']['decision']['method'],'all_feature_cosine_k4')
-            self.assertIn('multiple_faults',fault['label_matching']['decision']['fallback_reason'])
+    def test_multifault_uses_only_cited_log_rows_and_falls_back_per_fault(self):
+        *_, model, bank = fixtures()
+        worker_code = 'query:legacy:status_codes:1004'
+        bank['sources'][0]['vector'] = {worker_code: 1.}
+        data = report_data()
+        data['faults'][0]['evidence_traces'] = [{'trace_id': 'primary'}]
+        data['faults'].append({'id': 'F02', 'evidence_traces': [{'trace_id': 'secondary', 'status_code': '1004'}]})
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(engine, 'asset', return_value=bank):
+            root = Path(tmp)
+            logs = root / 'logs'
+            logs.mkdir()
+            out = root / 'out'
+
+            def run(primary_message):
+                rows = [('unrelated', 'totalUs=999'), ('primary', primary_message), ('secondary', 'worker stalled')]
+                with gzip.open(logs / 'ds_client.INFO.log.gz', 'wt') as stream:
+                    for trace, message in rows:
+                        stream.write(f'2026-11-18T00:00:00 | I | access_recorder.cpp:12 | host | 1:2 | {trace} | cluster | {message}\n')
+                return generate_report.label_report(data, work_dir=out, log_dir=logs, classifier_model=model)
+
+            result = run('totalUs=1000')
+            first, second = [f['label_matching'] for f in result['faults']]
+            self.assertEqual(result['label_matching']['decision']['model_scope'], 'report')
+            self.assertEqual(first['decision']['method'], 'numeric_units_classifier')
+            self.assertEqual(first['decision']['model_scope'], 'fault')
+            self.assertEqual(first['decision']['label'], '硬件故障')
+            self.assertFalse(first['fallback_used'])
+            self.assertTrue(second['fallback_used'])
+            self.assertEqual(second['decision']['method'], 'all_feature_cosine_k4')
+            self.assertEqual(second['decision']['label'], 'Worker故障')
+            sidecar = out / (second['evidence_prefix'] + '.matches.json')
+            second_match = sidecar.read_bytes()
+            self.assertEqual(json.loads(second_match)['decision']['fallback_reason'], 'numeric_observations_unavailable')
+
+            changed = run('worker restarted')
+            self.assertTrue(changed['faults'][0]['label_matching']['fallback_used'])
+            self.assertEqual(changed['faults'][1]['label_matching'], second)
+            self.assertEqual(sidecar.read_bytes(), second_match)
+
+            # Only faults explicitly citing this trace may use its numeric observations.
+            data['faults'][1]['latency'] = {'stages': [{'features': {'top_traces': [{'trace_id': 'primary'}]}}]}
+            data['faults'].append({'id': 'F03', 'evidence_traces': [{'status_code': '1004'}]})
+            shared = run('totalUs=1000')
+            self.assertEqual([f['label_matching']['fallback_used'] for f in shared['faults']], [False, False, True])
+
+    def test_multifault_classifier_can_use_structured_evidence_without_logs(self):
+        *_, model, bank = fixtures()
+        model = {**model, 'view': 'all_context_v2', 'feature_names': ['query:legacy:status_codes:1004']}
+        bank['sources'][0]['vector'] = {'query:legacy:status_codes:1001': 1.}
+        data = report_data()
+        data['statistics']['code_distribution'] = {'items': [{'code': '3'}]}
+        data['faults'][0]['evidence_traces'] = [{'status_code': '1004'}]
+        data['faults'].append({'id': 'F02', 'evidence_traces': [{'status_code': '1001'}]})
+
+        def asset(kind, directory):
+            return model if kind == 'numeric_classifier' else bank
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(engine, 'asset', side_effect=asset):
+            result = generate_report.label_report(data, work_dir=tmp)
+        self.assertEqual(result['label_matching']['decision']['method'], 'misoperation_rule')
+        first, second = [f['label_matching']['decision'] for f in result['faults']]
+        self.assertEqual(first['method'], 'all_context_classifier')
+        self.assertEqual(second['method'], 'all_feature_cosine_k4')
+        self.assertEqual(second['fallback_reason'], 'all_context_features_unknown_to_model')
 
     def test_report_pins_bundle_for_global_and_each_fault_prediction(self):
         q,s,r,c,model,bank=fixtures();data=report_data()

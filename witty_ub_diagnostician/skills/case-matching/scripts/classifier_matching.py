@@ -23,15 +23,30 @@ def features(profile,structured,raw,rows,view):
     raise ValueError('Unknown classifier feature view')
 
 
-def match(profile,cases,structured,raw,model):
+def apply_classifier(result, profile, structured, raw, model):
     if isinstance(model,(str,Path)):model=json.loads(Path(model).read_text())
     if model.get('metadata',{}).get('feature_version')!=feature_vectors.VERSION:
         raise ValueError('Classifier feature version does not match current extractor')
-    result=fixed_matching.match(profile,cases,structured,raw)
-    if result['decision']['method'] in ('empty','misoperation_rule','user_usage_rule'):return result
+    if result['decision']['method'] in ('misoperation_rule','user_usage_rule'):return result
     values=features(profile,structured,raw,result['candidates'],model['view'])
-    decision=portable_classifier.predict(model,values)
-    decision.update(method='explicit_classifier',model_id=model['metadata']['model_id'],
-                    policy='all-feature-classifier-v1')
-    result.update(decision=decision,policy='all-feature-classifier-v1')
+    if model['feature_names'] and not any(values.get(name) for name in model['feature_names']):
+        reason = 'classifier_features_unknown_to_model' if any(values.values()) else 'classifier_observations_unavailable'
+        vote = result['decision'] if result['policy'] == fixed_matching.POLICY else result['retrieval_decision']
+        decision = {**vote, 'fallback_reason': reason, 'fallback_used': True}
+        result.update(decision=decision, fallback_used=True, disagreement=False)
+    else:
+        decision=portable_classifier.predict(model,values)
+        decision.update(method='explicit_classifier',model_id=model['metadata']['model_id'],
+                        policy='all-feature-classifier-v1')
+        reference_label = result['retrieval_decision']['label']
+        result.update(decision=decision, policy=decision['policy'], fallback_used=False,
+                      disagreement=bool(reference_label and reference_label != decision['label']))
+    if 'label_vote' in result:
+        result['label_vote'] = decision
+    result.pop('knowledge_candidates', None)
     return result
+
+
+def match(profile,cases,structured,raw,model):
+    result = fixed_matching.match(profile,cases,structured,raw)
+    return apply_classifier(result, profile, structured, raw, model)

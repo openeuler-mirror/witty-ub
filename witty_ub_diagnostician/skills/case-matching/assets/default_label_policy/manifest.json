@@ -3,7 +3,7 @@
   "policy": "numeric-units-classifier-cosine-fallback-v1",
   "feature_version": "contextual-log-observations-v2",
   "training_reports": 537,
-  "reference_cases": 514,
+  "reference_cases": 526,
   "files": {
     "numeric_classifier": {
       "path": "numeric_classifier.json.gz",
@@ -11,7 +11,13 @@
     },
     "cosine_bank": {
       "path": "cosine_bank.json.gz",
-      "sha256": "d714c6da239a6cdab4ccb445b5f3c5b9d30140118b51c237ca005c7792f6ecc6"
+      "sha256": "6219c0ee10b64d0813e1596e5edc494bd48d06fd3b19df1435a6102f96615590"
+    },
+    "report_observations": {
+      "path": "report_observations.json.gz",
+      "sha256": "50602118b6c5b6d6430ec59d886b19a9b57ba8e2bcf3006e3cc5fa466fd81da2",
+      "reports": 537,
+      "archive_sha256": "c5b0a49f0dd4f7857e2cbd666b7be3df8297a8948de79573f6a3de3451ab5984"
     }
   },
   "gt_sha256": "a889e768064f13739d406900cda9e4e8741bfac46429b21f406cdb610d7547d7",
@@ -32,7 +38,7 @@
     "matched_scenes": 141
   },
   "source_observation_cache_version": "report-evidence-fingerprint-v1",
-  "reference_reports": 474,
+  "reference_reports": 486,
   "classifier_view": "all_context_v2",
   "model_version": "all-context-v2-full-537-20261124",
   "class_counts": {
@@ -46,9 +52,5 @@
   },
   "observations_sha256": "cecffee7f47882449b742f594e3698d0f0bfb43e68bc64ca9501a715e3e871ad",
   "taxonomy_sha256": "e5d7ed749d8c842bc89a743d21ce2879797aec0cade1cc0b540088a62dc72459",
-  "reference_prepared_sha256": "ee60f1c27d47a316e823f1ecdb0935d53318cee411eb30ddaa9f6b12354c578f",
-  "reference_training_seed": {
-    "bank_sha256": "d714c6da239a6cdab4ccb445b5f3c5b9d30140118b51c237ca005c7792f6ecc6",
-    "legacy_manifest_sha256": "4f1a08f2d18acec11a9b09c46f88dc88abc85c3a3d32bc038e10e56e0e3a3724"
-  }
+  "reference_prepared_sha256": "ee60f1c27d47a316e823f1ecdb0935d53318cee411eb30ddaa9f6b12354c578f"
 }
