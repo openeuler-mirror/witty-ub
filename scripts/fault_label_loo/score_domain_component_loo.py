@@ -92,7 +92,7 @@ def score(run, gt_labels, taxonomy, out):
                'matched_scenes': len({row['scene'] for row in targets}),
                'csv_faults': sum(len(row['faults']) for row in targets),
                'report_pairs_checked': {'different_sets': different_sets, 'different_counts': different_counts},
-               'scoring': plan['scoring'], 'results': metrics}
+               'scoring': evaluation.ACCURACY_POLICY, 'results': metrics}
     io.write(out / 'ground_truth.json', targets)
     evaluation.write_csv(out, targets, results, metrics)
     io.write(out / 'summary.json', summary)

@@ -82,7 +82,8 @@ def test_source_and_installed_seed_predict_with_a_nonnumeric_feature(tmp_path):
 import default_matching as rt
 model = rt.asset('numeric_classifier')
 assert model['view'] == 'all_context_v2'
-assert set(model['classes']) == set(rt.COMPONENT_LABELS)
+assert set(model['classes']) == set(rt.load_file(str(rt.ASSETS/'manifest.json'))['class_counts'])
+assert set(model['classes']) <= set(rt.COMPONENT_LABELS)
 assert model['metadata']['training_reports'] == 537
 assert rt.verify_packaged_assets() == model['metadata']['model_id']
 context = rt.unknown_context()

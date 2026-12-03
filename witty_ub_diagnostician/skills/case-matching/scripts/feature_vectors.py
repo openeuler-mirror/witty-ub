@@ -6,6 +6,7 @@ import enhanced_matching as enhanced
 
 VERSION = 'all-observations-v1'
 LABELS = ('OS故障', 'SDK故障', 'Worker故障', '容器故障', '硬件故障')
+COMPONENT_LABELS = (*LABELS, 'Coordinator故障', 'URMA故障', 'UDMA故障', 'UBSE故障', 'UBM故障', '业务故障')
 
 def observations(profile, structured):
     """Accept closed observation schemas, never report objects or envelopes."""

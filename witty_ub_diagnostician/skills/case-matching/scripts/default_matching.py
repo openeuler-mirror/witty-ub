@@ -20,7 +20,7 @@ import model_registry
 POLICY='numeric-units-classifier-cosine-fallback-v1'
 ASSETS=Path(__file__).resolve().parents[1]/'assets/default_label_policy'
 CLASSIFIER_METHODS = {'numeric_units': 'numeric_units_classifier', 'all_context_v2': 'all_context_classifier'}
-COMPONENT_LABELS = (*feature_vectors.LABELS, 'URMA故障', 'UDMA故障')
+COMPONENT_LABELS = feature_vectors.COMPONENT_LABELS
 
 
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -78,8 +78,7 @@ def validate_model(model):
     rows=1 if len(classes)==2 else len(classes)
     if len(weights)!=rows or len(intercept)!=rows or any(len(w)!=len(names) for w in weights):
         raise ValueError('Invalid numeric classifier dimensions')
-    allowed_labels = feature_vectors.LABELS if view == 'numeric_units' else COMPONENT_LABELS
-    if len(classes)<2 or len(set(classes))!=len(classes) or not set(classes)<=set(allowed_labels):
+    if len(classes)<2 or len(set(classes))!=len(classes) or not set(classes)<=set(COMPONENT_LABELS):
         raise ValueError('Classifier label scope mismatch')
     if any(not math.isfinite(v) for w in weights for v in w) or any(not math.isfinite(v) for v in intercept):
         raise ValueError('Invalid numeric classifier coefficients')

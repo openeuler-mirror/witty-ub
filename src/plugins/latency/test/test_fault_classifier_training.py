@@ -185,7 +185,7 @@ def test_runtime_loads_new_versions_and_pins_model_and_bank(tmp_path,monkeypatch
 @pytest.mark.parametrize('labels,reason',[
     ([], '独立来源 0 个'),
     (['Worker故障']*20,'至少需要两类'),
-    (['Worker故障']*19+['硬件故障'],'每个已出现类别'),
+    (['Worker故障']*19+['硬件故障'],'两类各有 5 个独立来源'),
     (['Worker故障']*5+['硬件故障']*5,'至少需要 20 个'),
 ])
 def test_insufficient_corpus_exports_only_current_k4_not_old_classifier(tmp_path,monkeypatch,labels,reason):
@@ -290,3 +290,54 @@ async def test_crash_after_publication_recovers_status_without_retraining(traini
     state=Service._read();state.update(status='training',trained_fingerprint=None);Service._write(state)
     await Service.reconcile()
     assert (await Service.status())['status']=='ready' and len(env.builds)==1
+
+
+@pytest.mark.asyncio
+async def test_all_dictionary_components_reach_training_and_k4(tmp_path, monkeypatch):
+    from latency.services.label_taxonomy import load_taxonomy
+    from latency.services.report_review import ReportReviewService
+
+    rt = module.runtime()
+    labels = rt.COMPONENT_LABELS
+    taxonomy = load_taxonomy()
+    assert set(labels) == set(taxonomy.first_levels)
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    seed = {'sources': [], 'cases': []}
+    cases = []
+    snapshots = {}
+    vectors = {}
+    for index, label in enumerate(labels):
+        signal = f'mined2:numeric_units:measurement_{index}'
+        # A small class can participate alongside established classes.
+        for replica in range(3 if label == 'UDMA故障' else 5):
+            item = case(f'{index}-{replica}', label)
+            cases.append(item)
+            fault = {'id': 'F01', 'conclusion': {'first_level_label': label,
+                                                  'second_level_label': sorted(taxonomy.pairs[label])[0]}}
+            snapshots[item['report_id']] = SimpleNamespace(payload={'faults': [fault]}, sidecar_hash='hash', report_id=item['report_id'])
+            vectors[item['report_id']] = {
+                'vector': {signal: 1.0}, 'identity': [item['id']], 'log_content_sha256': item['id'],
+            }
+
+    async def snapshot(report_id, expected_hash):
+        return snapshots[report_id]
+
+    monkeypatch.setattr(ReportReviewService, 'require_confirmed', snapshot)
+    monkeypatch.setattr(module, 'sidecar_sample', lambda snap, _: vectors[snap.report_id])
+    additions, skipped = await Service.samples(cases)
+    assert len(additions) == len(cases) and not skipped
+    with monkeypatch.context() as patch:
+        patch.setattr(rt, 'asset', lambda *args: seed)
+        result = module.train_bundle(additions, set(), 'all-components')
+    directory = result['directory']
+    model = rt.asset('numeric_classifier', directory)
+    assert set(model['classes']) == set(labels)
+    profile = {'schema_version': 'legacy-evidence-v1', 'status_codes': [], 'failure_mode_ids': [],
+               'latency_components': [], 'operation': None, 'log_semantic_profile': {}}
+    for index, label in enumerate(labels):
+        context = rt.unknown_context()
+        context['families']['numeric_units'] = {f'measurement_{index}': 1.0}
+        result = rt.match(profile, context=context, assets_dir=directory)
+        assert (result['decision']['method'], result['decision']['label']) == ('numeric_units_classifier', label)
+        assert result['retrieval_decision']['label'] == label
+        assert rt.match(profile, context=context, assets_dir=directory, allow_classifier=False)['decision']['label'] == label

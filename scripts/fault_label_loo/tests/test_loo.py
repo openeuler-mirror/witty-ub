@@ -32,6 +32,24 @@ def dataset():
 
 
 class LooTests(unittest.TestCase):
+    def test_coordinator_queries_only_excluded_from_accuracy(self):
+        import eval_domain_component_loo as evaluation
+        coordinator = {'domain': '软件', 'component': 'Coordinator故障'}
+        worker = {'domain': '软件', 'component': 'Worker故障'}
+        reports = [{'faults': faults} for faults in ([coordinator], [worker, coordinator], [worker], [worker])]
+        records = [{'k4': prediction} for prediction in (coordinator, worker, coordinator, worker)]
+        metric = evaluation.metric(reports, records, 'k4', 'component')
+        self.assertEqual((metric['scored_reports'], metric['hits'], metric['accuracy']), (2, 1, 0.5))
+        self.assertEqual(metric['confusion']['Worker故障']['Coordinator故障'], 1)
+        self.assertIsNone(evaluation.metric(reports[:2], records[:2], 'k4', 'component')['accuracy'])
+        flat = [{'truth': [f['component'] for f in row['faults']], 'baseline': pred['k4']['component']}
+                for row, pred in zip(reports, records)]
+        self.assertEqual(loo_support.metrics(flat, 'baseline')['accuracy'], 0.5)
+        profile, _, _, candidates = inputs()
+        candidates[0]['label'] = coordinator['component']
+        ranked = fixed_matching.baseline.rank_base(profile, candidates)
+        self.assertEqual(fixed_matching.baseline.decide(ranked)['label'], 'Coordinator故障')
+
     def test_full_loo_shares_agent_rules_and_excludes_aliases(self):
         prepared,raw=dataset()
         with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):

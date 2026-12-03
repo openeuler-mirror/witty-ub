@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import eval_domain_component_loo as evaluation
+import default_matching
 import loo_support as io
 import portable_classifier
 from prepare_domain_component_loo import file_sha
@@ -65,6 +66,7 @@ def train(run, reports_root, out, model_id):
         taxonomy_sha256=plan['taxonomy']['sha256'], independent_test_score=None,
         purpose='Report-level full-data deployment classifier',
     )
+    default_matching.validate_model(model)
     out.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(out, 'wt', encoding='utf-8', compresslevel=9) as stream:
         json.dump(model, stream, ensure_ascii=False, allow_nan=False)

@@ -49,16 +49,11 @@ def now():return local_now().isoformat(timespec='seconds')
 
 def dataset_fingerprint(cases):
     rt=runtime()
-    manifest_bytes = (rt.ASSETS/'manifest.json').read_bytes()
-    manifest = json.loads(manifest_bytes)
-    # Case retraining uses the reference bank as its seed. A bundled weight refresh is separate.
-    reference_seed = manifest.get('reference_training_seed', {})
-    bank_sha = manifest.get('files', {}).get('cosine_bank', {}).get('sha256')
-    legacy_seed = reference_seed.get('legacy_manifest_sha256') if reference_seed.get('bank_sha256') == bank_sha else None
-    seed = legacy_seed or hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads((rt.ASSETS/'manifest.json').read_bytes())
+    # Online training starts from reference observations, independent of the bundled weights.
     return fingerprint({'cases':cases,'features':rt.extraction.VERSION,
-        'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS],
-        'seed_manifest':seed})
+        'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
+        'reference_bank':manifest['files']['cosine_bank']['sha256']})
 
 
 class FaultClassifierService:
@@ -218,7 +213,7 @@ class FaultClassifierService:
                 if report_id.startswith('independent:'):raise ValueError('无可追溯的源报告')
                 if not all(c.get('label_verified') for c in items):raise ValueError('定界结论尚未完成检验')
                 labels={c['first_level_label'] for c in items}
-                if not labels or None in labels or not labels<=set(rt.feature_vectors.LABELS):raise ValueError('一级标签缺失或不在五类范围')
+                if not labels or None in labels or not labels<=set(rt.COMPONENT_LABELS):raise ValueError('一级标签缺失或不在故障组件范围')
                 hashes={c['source_sidecar_hash'] for c in items}
                 if len(hashes)!=1 or None in hashes:raise ValueError('来源报告版本不一致')
                 snapshot=await ReportReviewService.require_confirmed(report_id,next(iter(hashes)))
@@ -227,7 +222,7 @@ class FaultClassifierService:
                 if faults and any(c['source_fault_id'] not in faults or
                     fault_case_labels(faults[c['source_fault_id']])[0]!=c['first_level_label'] for c in items):
                     raise ValueError('案例分类与已确认的故障快照不一致')
-                required={f['id'] for f in payload.get('faults',[]) if fault_case_labels(f)[0] in rt.feature_vectors.LABELS}
+                required={f['id'] for f in payload.get('faults',[]) if fault_case_labels(f)[0] in rt.COMPONENT_LABELS}
                 if not required<={c['source_fault_id'] for c in items}:raise ValueError('多故障报告尚未全部确认')
                 key=fingerprint({'report':report_id,'hash':snapshot.sidecar_hash,'features':rt.extraction.VERSION})
                 cache=rt.model_registry.model_root()/'samples'/(key+'.json.gz')
@@ -340,9 +335,8 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
             sorted({label for s in training_sources for label in s['labels']})}
     reasons=[]
     if len(training_sources)<MIN_TRAINING_REPORTS:reasons.append(f'独立来源 {len(training_sources)} 个，至少需要 {MIN_TRAINING_REPORTS} 个')
-    if len(counts)<2:reasons.append('至少需要两类有效标签')
-    rare={k:v for k,v in counts.items() if v<MIN_REPORTS_PER_CLASS}
-    if rare:reasons.append(f'每个已出现类别至少需要 {MIN_REPORTS_PER_CLASS} 个独立来源，当前 '+str(rare))
+    if sum(count >= MIN_REPORTS_PER_CLASS for count in counts.values()) < 2:
+        reasons.append(f'至少需要两类各有 {MIN_REPORTS_PER_CLASS} 个独立来源，当前 {counts}')
     reason='；'.join(reasons) or None
     version=version or local_now().strftime('%Y%m%d%H%M%S')+'-'+uuid.uuid4().hex[:10]
     if reason:return publish_bundle(rt,None,sources,cases,managed,dataset_fingerprint,version,counts,reason)

@@ -86,7 +86,7 @@ class FixedPolicyTests(unittest.TestCase):
 
     def test_http_route_uses_same_fixed_decision_without_report_prose(self):
         query, structured, raw, cases = inputs()
-        case = {'id': 'history', 'first_level_label': 'Worker故障', **query, 'structured': structured}
+        case = {'id': 'history', 'first_level_label': 'Coordinator故障', **query, 'structured': structured}
         payload = {'matches': [{'case': case}], 'total': 1}
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -95,7 +95,7 @@ class FixedPolicyTests(unittest.TestCase):
             with patch.object(match_cases, '_search_all', return_value=payload), contextlib.redirect_stdout(io.StringIO()):
                 match_cases.main([str(directory/'query.json'), '--json', str(directory/'result.json')])
             result = json.loads((directory/'result.json').read_text())
-            self.assertEqual(result['decision']['label'], 'Worker故障')
+            self.assertEqual(result['decision']['label'], 'Coordinator故障')
             self.assertEqual(result['decision'], result['label_vote'])
             self.assertEqual(result['policy'], default_matching.POLICY)
 

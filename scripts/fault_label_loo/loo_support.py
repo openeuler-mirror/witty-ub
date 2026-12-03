@@ -47,9 +47,14 @@ def eligible(case, query):
     return case['source_id'] != query['source_id'] and not set(case['identity']).intersection(query['identity'])
 
 
+def counts_toward_accuracy(components):
+    return 'Coordinator故障' not in components
+
+
 def metrics(records, key):
     labels = LABELS
-    hits = sum(r[key] in r['truth'] for r in records)
+    scored = [r for r in records if counts_toward_accuracy(r['truth'])]
+    hits = sum(r[key] in r['truth'] for r in scored)
     per = {}
     confusion = defaultdict(Counter)
     for r in records:
@@ -65,7 +70,7 @@ def metrics(records, key):
                       'f1': 2*precision*recall/(precision+recall) if precision+recall else 0.}
     before = [r['baseline'] in r['truth'] for r in records]
     after = [r[key] in r['truth'] for r in records]
-    return {'n': len(records), 'hits': hits, 'accuracy': hits/len(records), 'per_label': per,
+    return {'n': len(scored), 'hits': hits, 'accuracy': hits/len(scored) if scored else None, 'per_label': per,
             'macro_f1': sum(p['f1'] for p in per.values())/len(per),
             'confusion': {k: dict(v) for k, v in confusion.items()},
             'rescued': sum(b and not a for a, b in zip(before, after)),
