@@ -47,3 +47,7 @@ python3 match_baseline.py --query /tmp/baseline.json \
 计算和运行资源见[默认匹配策略](../../case-matching/references/DEFAULT_LABEL_POLICY.md)。
 
 新报告通过 `scripts/generate_report.py`完成默认标签选择再渲染；外部实验与运行时共用特征和推理实现。
+生成报告时观测旁车不再只落在临时目录：`generate_report.py` 把 `report.json` /
+`.structured.json` / `.raw.json` / `.mined.json` 写到标签 JSON 旁的 `.matching`，随后
+`render_report.py` 把它们复制到报告目录的同名 `.matching/`，与 `.html` / 报告侧车 `.json`
+同目录；自动训练与重渲染据此按原文复用观测。

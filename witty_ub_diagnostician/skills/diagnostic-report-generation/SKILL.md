@@ -78,6 +78,10 @@ python3 generate_report.py /tmp/report_data.json /tmp/report_labelled.json --lab
 python3 render_report.py /tmp/report_labelled.json --validate-only
 ```
 
+该模式把观测旁车写到标签 JSON 旁的 `/tmp/report_labelled.matching/`（`report.json`、
+`report.structured.json`、`report.raw.json`、`report.mined.json` 等）；步骤 4 正式渲染时
+会把这些旁车复制到报告目录，使它们与 `.html` / `.json` 同目录。
+
 如果生成器提示具体故障缺少完整分类，读取提示中的中间 JSON，结合该故障的根因、日志、
 错误码和匹配记录，从 `references/log_label.json` 选出最贴近现场证据的一条。中间 JSON 的
 `conclusion.component` 有值时，必须在该组件下补选类型。组件为空时，从字典选一条完整路径。
@@ -85,8 +89,9 @@ python3 render_report.py /tmp/report_labelled.json --validate-only
 `domain`、`component`、`type`，并用 `reason` 简述选择依据。然后重跑上述分类和校验命令。
 兜底分类作为待核实判断记录。保留原有诊断证据、故障状态和置信度。只交付分类和校验都成功的产物。
 
-该模式与正式渲染调用同一个校验函数，但**不加载 Jinja2/模板、不写 HTML 或侧车、
-不清理报告目录**。退出码 `0` 才表示 JSON 满足当前渲染契约；退出码 `2` 时按错误修正
+该模式与正式渲染调用同一个校验函数，但**不加载 Jinja2/模板、不写 HTML 或报告侧车、
+不写报告目录、不清理报告目录**；观测旁车只写到标签 JSON 旁的 `.matching`，报告目录里的
+副本由步骤 4 落盘。退出码 `0` 才表示 JSON 满足当前渲染契约；退出码 `2` 时按错误修正
 JSON 并重跑。用户只要 JSON 或明确说“不渲染 HTML”时，到此交付已应用固定标签的 report_labelled.json。
 
 **步骤 4 渲染（需要 HTML 时）**：宽泛的“生成诊断报告”默认继续生成 HTML；只有用户
@@ -97,9 +102,12 @@ cd witty_ub_diagnostician/skills/diagnostic-report-generation/scripts
 python3 render_report.py /tmp/report_labelled.json
 # 默认输出 $WITTY_REPORT_DIR/<kb_id>/report_<kb_id>_<时间戳>.html（容器内
 # WITTY_REPORT_DIR=/var/witty-ub/reports，由 witty-ub-reports 卷持久化），
-# 同目录写同名侧车 .json（原样报告数据，前端「诊断报告」列表靠它取标题/故障数）。
+# 同目录写同名侧车 .json（原样报告数据，前端「诊断报告」列表靠它取标题/故障数）；
+# 并把标签 JSON 旁的观测旁车复制到同目录 report_<kb_id>_<时间戳>.matching/（含
+# report.json / .structured.json / .raw.json / .mined.json），供自动训练与重渲染复用。
 # 不要传 out 参数把报告挪到 /tmp 或仓库目录；本地调试可用 --kb-id 指定目录名。
-# 渲染成功后会清理同知识库目录下的未确认旧报告（report_<kb_id>_*.html 及侧车），
+# 渲染成功后会清理同知识库目录下的未确认旧报告（report_<kb_id>_*.html、报告侧车
+# .json 及观测旁车 .matching/），
 # 该知识库通常只保留最新一份；已确认的报告、已绑定确认案例的报告不清理（其原文
 # 是案例回指的证据），取不到确认状态时也不清理。
 ```

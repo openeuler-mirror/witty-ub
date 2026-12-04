@@ -32,8 +32,12 @@ def _shared_evidence(query, vector):
 
 
 def rank(query,references,cases=None,excluded_sources=(),query_identities=(),*,
-         labels=MODEL_LABELS,require_shared_evidence=False):
+         labels=MODEL_LABELS,require_shared_evidence=False,key_prefixes=None):
     if references.get('schema_version')!=VERSION:raise ValueError('Unsupported cosine reference bank')
+    if key_prefixes is None:keep=lambda key:True
+    else:
+        prefixes=tuple(key_prefixes)
+        keep=lambda key:key.startswith(prefixes)
     excluded=set(excluded_sources);identities=set(query_identities)
     sources={r['source_id']:r for r in references['sources']}
     case_sources = {case['id']: _source(case) for case in references.get('cases', [])}
@@ -54,14 +58,15 @@ def rank(query,references,cases=None,excluded_sources=(),query_identities=(),*,
         vectors[case['id']]=vector;source_ids.add(source);selected.append(case)
     maxima={}
     for vector in vectors.values():
-        for key,value in vector.items():maxima[key]=max(maxima.get(key,0.),abs(value))
+        for key,value in vector.items():
+            if keep(key):maxima[key]=max(maxima.get(key,0.),abs(value))
     scale={k:v if v>=2.220446049250313e-15 else 1. for k,v in maxima.items()}
     scaled={k:v/scale[k] for k,v in query.items() if k in scale and v}
     norm=math.sqrt(math.fsum(v*v for v in scaled.values()))
     if not norm:return [],{'reference_sources':len(source_ids),'known_query_features':0,'reason':'no_comparable_observations'}
     scores={}
     for case_id,vector in vectors.items():
-        length=math.sqrt(math.fsum((v/scale[k])**2 for k,v in vector.items()))
+        length=math.sqrt(math.fsum((v/scale[k])**2 for k,v in vector.items() if k in scale))
         dot=math.fsum(scaled[k]*vector[k]/scale[k] for k in sorted(scaled.keys()&vector.keys()))
         scores[case_id]=min(1.,max(0.,dot/norm/length)) if length else 0.
     rows=[{'case_id':c['id'],'source_id':_source(c),
