@@ -205,7 +205,7 @@ def test_status_route_and_authenticated_manual_retry(monkeypatch):
     assert response.status_code==200;retry.assert_awaited_once()
 
 
-def test_real_bundle_fit_can_export_binary_model_and_uses_only_numeric_input(tmp_path,monkeypatch):
+def test_real_bundle_fit_can_export_binary_model_with_all_context(tmp_path,monkeypatch):
     rt=module.runtime();monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR',str(tmp_path))
     seed={'sources':[{'source_id':f'seed-{i}','identity':[f'kb_id:{i}'],
           'vector':{'mined2:numeric_units:x':float(i+1),'query:legacy:other':100.}} for i in range(20)],
@@ -213,7 +213,9 @@ def test_real_bundle_fit_can_export_binary_model_and_uses_only_numeric_input(tmp
     monkeypatch.setattr(rt,'asset',lambda *args:seed)
     result=module.train_bundle([],set(),'snapshot')
     with gzip.open(result['directory']/'numeric_classifier.json.gz','rt') as stream:model=json.load(stream)
-    assert model['feature_names']==['mined2:numeric_units:x']
+    assert model['view']=='all_context_v2'
+    assert model['metadata']['config']['C']==0.1
+    assert set(model['feature_names'])=={'mined2:numeric_units:x','query:legacy:other'}
     assert model['metadata']['dataset_fingerprint']=='snapshot'
     rt.validate_model(model)
     assert len(model['classes'])==2 and len(model['coefficients'])==1
@@ -413,7 +415,8 @@ async def test_all_dictionary_components_reach_training_and_k4(tmp_path, monkeyp
                                                   'second_level_label': sorted(taxonomy.pairs[label])[0]}}
             snapshots[item['report_id']] = SimpleNamespace(payload={'faults': [fault]}, sidecar_hash='hash', report_id=item['report_id'])
             vectors[item['report_id']] = {
-                'vector': {signal: 1.0}, 'identity': [item['id']], 'log_content_sha256': item['id'],
+                'vector': {signal: 1.0, f'mined2:templates:pattern_{index}': 1.0},
+                'identity': [item['id']], 'log_content_sha256': item['id'],
             }
 
     async def snapshot(report_id, expected_hash):
@@ -434,7 +437,8 @@ async def test_all_dictionary_components_reach_training_and_k4(tmp_path, monkeyp
     for index, label in enumerate(labels):
         context = rt.unknown_context()
         context['families']['numeric_units'] = {f'measurement_{index}': 1.0}
+        context['families']['templates'] = {f'pattern_{index}': 1.0}
         result = rt.match(profile, context=context, assets_dir=directory)
-        assert (result['decision']['method'], result['decision']['label']) == ('numeric_units_classifier', label)
+        assert (result['decision']['method'], result['decision']['label']) == ('all_context_classifier', label)
         assert result['retrieval_decision']['label'] == label
         assert rt.match(profile, context=context, assets_dir=directory, allow_classifier=False)['decision']['label'] == label

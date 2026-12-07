@@ -26,6 +26,8 @@ LOCK_KEY=741793816
 CHANGE_CHECK_SECONDS=1.0
 MIN_TRAINING_REPORTS=20
 MIN_REPORTS_PER_CLASS=5
+CLASSIFIER_VIEW = 'all_context_v2'
+CLASSIFIER_CONFIG = {'C': 0.1, 'selection': 'none', 'class_weight': None}
 
 
 def runtime():
@@ -53,6 +55,7 @@ def dataset_fingerprint(cases):
     # Online training starts from reference observations, independent of the bundled weights.
     inputs = {'cases':cases,'features':rt.extraction.VERSION,
         'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
+        'classifier':{'view':CLASSIFIER_VIEW,'config':CLASSIFIER_CONFIG},
         'skip_unlabeled_faults_individually': True,
         'unified_seed_sha256':manifest['files']['cosine_bank']['sha256']}
     return fingerprint(inputs)
@@ -319,11 +322,6 @@ def packaged_sample(payload,rt,observations):
 
 
 def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
-    import sklearn
-    from sklearn.feature_extraction import DictVectorizer
-    from sklearn.preprocessing import MaxAbsScaler
-    from sklearn.linear_model import LogisticRegression
-    from threadpoolctl import threadpool_limits
     rt=runtime();seed=rt.asset('cosine_bank',rt.ASSETS);sources=[];cases=[]
     labels={}
     for case in seed['cases']:labels.setdefault(case['source_id'],set()).add(case['label'])
@@ -358,24 +356,40 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
     reason='；'.join(reasons) or None
     version=version or local_now().strftime('%Y%m%d%H%M%S')+'-'+uuid.uuid4().hex[:10]
     if reason:return publish_bundle(rt,None,sources,cases,managed,dataset_fingerprint,version,counts,reason)
-    numeric=[{k:v for k,v in s['vector'].items() if k.startswith('mined2:numeric_units:')} for s in training_sources]
+
+    import sklearn
+    from numpy.testing import assert_allclose
+    from sklearn.feature_extraction import DictVectorizer
+    from sklearn.preprocessing import MaxAbsScaler
+    from sklearn.linear_model import LogisticRegression
+    from threadpoolctl import threadpool_limits
+
+    features = [source['vector'] for source in training_sources]
     with threadpool_limits(limits=1):
-        dictionary=DictVectorizer();x=dictionary.fit_transform(numeric);scaler=MaxAbsScaler();x=scaler.fit_transform(x)
+        dictionary=DictVectorizer();x=dictionary.fit_transform(features);scaler=MaxAbsScaler();x=scaler.fit_transform(x)
         indices=[];target=[];weight=[]
         for i,source in enumerate(training_sources):
             for label in source['labels']:indices.append(i);target.append(label);weight.append(1/len(source['labels']))
-        classifier=LogisticRegression(C=1.,solver='lbfgs',max_iter=1200,tol=1e-4)
+        classifier=LogisticRegression(C=CLASSIFIER_CONFIG['C'],class_weight=CLASSIFIER_CONFIG['class_weight'],
+                                      solver='lbfgs',max_iter=1200,tol=1e-4)
         classifier.fit(x[indices],target,sample_weight=weight)
-    model={'schema_version':rt.portable_classifier.VERSION,'kind':'logistic','view':'numeric_units',
+    model={'schema_version':rt.portable_classifier.VERSION,'kind':'logistic','view':CLASSIFIER_VIEW,
         'classes':classifier.classes_.tolist(),'feature_names':dictionary.get_feature_names_out().tolist(),
         'coefficients':(classifier.coef_/scaler.scale_).tolist(),'intercept':classifier.intercept_.tolist(),
-        'metadata':{'feature_version':rt.extraction.VERSION,'model_id':version,'training_reports':len(training_sources),
-            'training_source_ids':[s['source_id'] for s in training_sources],'config':{'C':1.,'class_weight':None},
+        'metadata':{'feature_version':rt.extraction.VERSION,'view':CLASSIFIER_VIEW,
+            'model_id':version,'training_reports':len(training_sources),
+            'training_source_ids':[s['source_id'] for s in training_sources],
+            'config':CLASSIFIER_CONFIG,
             'dataset_fingerprint':dataset_fingerprint,'independent_test_score':None,'sklearn_version':sklearn.__version__,
             'prediction_before_training':[{'source_id':s['source_id'],**s['prediction_before_training']}
                 for s in training_sources if s.get('prediction_before_training')]}}
     rt.validate_model(model)
-    assert classifier.predict(x).tolist()==[rt.portable_classifier.predict(model,v)['label'] for v in numeric]
+    # Rounding can change the winning label when scores are tied to machine precision.
+    portable_scores = [rt.portable_classifier.predict(model, vector)['scores'] for vector in features]
+    assert_allclose(
+        [[scores[label] for label in model['classes']] for scores in portable_scores],
+        classifier.predict_proba(x), rtol=1e-10, atol=1e-12,
+    )
     return publish_bundle(rt,model,sources,cases,managed,dataset_fingerprint,version,counts)
 
 
