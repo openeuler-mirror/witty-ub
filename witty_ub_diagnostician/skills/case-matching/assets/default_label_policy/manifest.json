@@ -48,5 +48,10 @@
   },
   "observations_sha256": "cecffee7f47882449b742f594e3698d0f0bfb43e68bc64ca9501a715e3e871ad",
   "taxonomy_sha256": "e5d7ed749d8c842bc89a743d21ce2879797aec0cade1cc0b540088a62dc72459",
-  "reference_prepared_sha256": "ee60f1c27d47a316e823f1ecdb0935d53318cee411eb30ddaa9f6b12354c578f"
+  "reference_prepared_sha256": "ee60f1c27d47a316e823f1ecdb0935d53318cee411eb30ddaa9f6b12354c578f",
+  "classifier_reuse": {
+    "training_corpus_sha256": "b751e6584bbe84a8a7ddb614f5aaa671ca6cd1490f07de636e64e428568c7339",
+    "model_sha256": "86fa43c8de92f02293b41562e6fb25301c6fe878ac4f6c26118269e448514238",
+    "label_source": "packaged_report_archive"
+  }
 }

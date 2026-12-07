@@ -26,6 +26,18 @@ COMPONENT_LABELS = feature_vectors.COMPONENT_LABELS
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
+def training_corpus_digest(sources):
+    """Bind the effective training corpus to log content, features and component labels."""
+    rows = {}
+    for source in sources:
+        content = source.get('log_content_sha256')
+        labels = source.get('labels')
+        if not content or not labels or content in rows:
+            return None
+        rows[content] = [digest(source['vector']), sorted(set(labels))]
+    return digest(rows) if rows else None
+
+
 @lru_cache(maxsize=8)
 def load_file(path,expected_sha=None):
     path=Path(path)

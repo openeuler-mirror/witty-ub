@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from tempfile import TemporaryDirectory
 import uuid
 
 from sqlalchemy import select, text
@@ -22,7 +23,7 @@ from latency.database.engine import PGManager
 from latency.database.models import DiagCaseLibrary
 
 logger=logging.getLogger(__name__)
-LOCK_KEY=741793816
+CLASSIFIER_TRAINING_LOCK_KEY = 741793816
 CHANGE_CHECK_SECONDS=1.0
 MIN_TRAINING_REPORTS=20
 MIN_REPORTS_PER_CLASS=5
@@ -49,13 +50,37 @@ def fingerprint(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ens
 def now():return local_now().isoformat(timespec='seconds')
 
 
+def seed_assets(rt):
+    installed = rt.model_registry.model_root()/'seed'
+    return installed if (installed/'manifest.json').is_file() else rt.ASSETS
+
+
+def preserve_seed_assets(rt):
+    """Pin the installation's training baseline separately from package updates."""
+    root = rt.model_registry.model_root()
+    installed = root/'seed'
+    if installed.is_dir():
+        return
+    manifest = rt.model_registry.read_json(rt.ASSETS/'manifest.json')
+    root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='.seed-', dir=root) as directory:
+        staged = Path(directory)/'seed'
+        staged.mkdir()
+        for kind in ('numeric_classifier', 'cosine_bank'):
+            name = manifest['files'][kind]['path']
+            shutil.copyfile(rt.ASSETS/name, staged/name)
+        shutil.copyfile(rt.ASSETS/'manifest.json', staged/'manifest.json')
+        staged.rename(installed)
+
+
 def dataset_fingerprint(cases):
     rt=runtime()
-    manifest = json.loads((rt.ASSETS/'manifest.json').read_bytes())
-    # Online training starts from reference observations, independent of the bundled weights.
+    manifest = json.loads((seed_assets(rt)/'manifest.json').read_bytes())
     inputs = {'cases':cases,'features':rt.extraction.VERSION,
         'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
         'classifier':{'view':CLASSIFIER_VIEW,'config':CLASSIFIER_CONFIG},
+        'bundled_classifier_reuse':manifest.get('classifier_reuse'),
+        'bundled_classifier_sha256':manifest['files'].get('numeric_classifier',{}).get('sha256'),
         'skip_unlabeled_faults_individually': True,
         'unified_seed_sha256':manifest['files']['cosine_bank']['sha256']}
     return fingerprint(inputs)
@@ -86,18 +111,33 @@ class FaultClassifierService:
 
     @staticmethod
     async def status():
+        from latency.services.builtin_reports import import_in_progress
+
         current=await FaultClassifierService.cases();state=FaultClassifierService._read()
         digest=dataset_fingerprint(current);phase=state.get('status','idle')
-        changed=digest!=state.get('trained_fingerprint') and bool(current or state.get('trained_fingerprint'))
-        if FaultClassifierService._error:phase='failed'
+        confirmed_digest = state.get('confirmed_cases_fingerprint')
+        changed = (fingerprint(current) != confirmed_digest if confirmed_digest is not None
+                   else digest != state.get('trained_fingerprint') and bool(current or state.get('trained_fingerprint')))
+        if await import_in_progress():phase='importing'
+        elif FaultClassifierService._error:phase='failed'
         elif phase!='training' and changed and not (phase=='failed' and digest==state.get('attempt_fingerprint')):phase='pending'
         messages={'idle':'当前使用内置故障分类器，已确认案例变更后将自动训练。',
             'insufficient_data':'有效训练数据不足，已停用分类器，使用当前案例集的全特征余弦 K4；无可比案例时不自动选标签。',
-            'pending':'故障分类器待训练，建议在训练完成后生成定界报告。',
-            'training':'故障分类器训练中，建议在训练完成后生成定界报告。',
+            'importing':'预置报告正在导入。可使用当前模型生成定界报告，整批导入结束后将核对训练语料。',
+            'pending':'后台即将核对有效训练语料。核对期间可继续生成定界报告。',
+            'training':'后台正在核对语料或更新模型。当前模型可继续用于生成定界报告。',
             'ready':'故障分类器训练完成，可以生成定界报告。',
             'failed':'故障分类器训练失败，当前继续使用上一版本，请稍后重试。'}
-        return {'status':phase,'message':messages.get(phase,messages['idle']),
+        origin = state.get('classifier_origin')
+        if phase == 'ready' and origin is None and (version := state.get('model_version')):
+            registry = runtime().model_registry
+            active = registry.active_directory()
+            if active is not None and active.name == version:
+                origin = registry.read_json(active/'manifest.json', {}).get('classifier_origin')
+        message = messages.get(phase,messages['idle'])
+        if phase == 'ready' and origin == 'bundled':
+            message = '有效训练语料与内置语料一致，已复用内置故障分类器。'
+        return {'status':phase,'message':message,'classifier_origin':origin,
             'confirmed_case_count':len(current),'sample_count':state.get('sample_count'),
             'skipped_case_count':state.get('skipped_case_count',0),'model_version':state.get('model_version'),
             'started_at':state.get('started_at'),'completed_at':state.get('completed_at'),
@@ -117,17 +157,24 @@ class FaultClassifierService:
     @asynccontextmanager
     async def lease():
         async with PGManager.engine().connect() as conn:
-            acquired=(await conn.execute(text('SELECT pg_try_advisory_lock(:key)'),{'key':LOCK_KEY})).scalar()
+            acquired=(await conn.execute(text('SELECT pg_try_advisory_lock(:key)'),
+                                         {'key':CLASSIFIER_TRAINING_LOCK_KEY})).scalar()
             try:yield bool(acquired)
             finally:
-                if acquired:await conn.execute(text('SELECT pg_advisory_unlock(:key)'),{'key':LOCK_KEY})
+                if acquired:
+                    await conn.execute(text('SELECT pg_advisory_unlock(:key)'),
+                                       {'key':CLASSIFIER_TRAINING_LOCK_KEY})
 
     @staticmethod
     async def tick():
+        from latency.services.builtin_reports import bootstrap_incomplete
+
         if os.environ.get('WITTY_CLASSIFIER_AUTO_TRAIN','1').lower() in ('0','false','off'):return
         try:
             async with FaultClassifierService.lease() as acquired:
-                if acquired:await FaultClassifierService.reconcile()
+                if acquired and not await bootstrap_incomplete():
+                    preserve_seed_assets(runtime())
+                    await FaultClassifierService.reconcile()
         except Exception as exc:
             FaultClassifierService._error=str(exc);logger.exception('故障分类器后台训练任务失败')
 
@@ -139,23 +186,31 @@ class FaultClassifierService:
     @staticmethod
     async def _reconcile_once():
         current=await FaultClassifierService.cases();digest=dataset_fingerprint(current);state=FaultClassifierService._read()
+        confirmed_digest = fingerprint(current)
         FaultClassifierService._error=None
-        if digest==state.get('trained_fingerprint') and state.get('status') in ('idle','ready','insufficient_data'):return
         registry=runtime().model_registry
         active=registry.active_directory()
+        if (state.get('confirmed_cases_fingerprint') == confirmed_digest
+                and (state.get('status') == 'idle' or (active is not None and state.get('status') in
+                     ('ready', 'insufficient_data') and state.get('model_version') == active.name))):
+            return
         if active is not None:
             manifest=registry.read_json(active/'manifest.json',{})
-            if manifest.get('dataset_fingerprint')==digest:
+            if (manifest.get('confirmed_cases_fingerprint') == confirmed_digest
+                    or manifest.get('dataset_fingerprint') == digest):
                 state.update(status='insufficient_data' if manifest.get('classifier_disabled_reason') else 'ready',
                     trained_fingerprint=digest,model_version=active.name,
+                    confirmed_cases_fingerprint=confirmed_digest,
+                    classifier_origin=manifest.get('classifier_origin'),
                     training_reason=manifest.get('classifier_disabled_reason'),class_counts=manifest.get('class_counts',{}),
                     sample_count=manifest.get('training_reports'),completed_at=state.get('completed_at') or now(),error=None,
                     managed_identities=manifest.get('managed_identities',state.get('managed_identities',[])),
                     skipped_case_count=manifest.get('skipped_case_count',state.get('skipped_case_count',0)))
                 FaultClassifierService._error=None;FaultClassifierService._write(state);return
         if state.get('status')=='failed' and state.get('attempt_fingerprint')==digest:return
-        if not state and not current:
-            FaultClassifierService._write({'status':'idle','trained_fingerprint':digest,'managed_identities':[]});return
+        if active is None and not current and not state.get('managed_identities'):
+            FaultClassifierService._write({'status':'idle','trained_fingerprint':digest,
+                'confirmed_cases_fingerprint':confirmed_digest,'managed_identities':[]});return
         identities=set(state.get('managed_identities',[]))
         for case in current:
             if not case.get('label_verified'):continue
@@ -185,13 +240,16 @@ class FaultClassifierService:
             else:
                 rt=runtime();manifest_path=candidate['directory']/'manifest.json'
                 manifest=rt.model_registry.read_json(manifest_path,{})
-                manifest.update(skipped_case_count=len(skipped),confirmed_case_count=len(current))
+                manifest.update(skipped_case_count=len(skipped),confirmed_case_count=len(current),
+                                confirmed_cases_fingerprint=confirmed_digest)
                 rt.model_registry.atomic_json(manifest_path,manifest)
                 rt.model_registry.atomic_json(rt.model_registry.model_root()/'active.json',{'version':candidate['version']})
                 published=True
                 state.update(status='insufficient_data' if candidate.get('training_reason') else 'ready',
                     training_reason=candidate.get('training_reason'),class_counts=candidate.get('class_counts',{}),
                     trained_fingerprint=digest,completed_at=now(),
+                    confirmed_cases_fingerprint=confirmed_digest,
+                    classifier_origin=manifest.get('classifier_origin'),
                     model_version=candidate['version'],sample_count=candidate['sample_count'],
                     skipped_case_count=len(skipped),skipped_cases=skipped,error=None)
             FaultClassifierService._write(state)
@@ -212,7 +270,7 @@ class FaultClassifierService:
         from latency.services.label_taxonomy import fault_case_labels
         from latency.database.managers.log_file import LogFilePGManager
         groups={};skipped=[];samples=[];rt=runtime()
-        bank = await asyncio.to_thread(rt.asset, 'cosine_bank', rt.ASSETS)
+        bank = await asyncio.to_thread(rt.asset, 'cosine_bank', seed_assets(rt))
         observations = {s['report_observation_key']: s for s in bank['sources'] if 'report_observation_key' in s}
         for case in cases:
             if not (case.get('first_level_label') or '').strip():
@@ -313,7 +371,7 @@ def packaged_sample(payload,rt,observations):
             return {'vector':snapshot['vector'], 'log_content_sha256':snapshot['log_content_sha256'],
                     'identity':sorted(identities), 'observation_source':'packaged_report_snapshot'}
     expected=rt.digest(rt.fixed_matching.extract_report(payload)[:2])
-    matches=[s for s in rt.asset('cosine_bank',rt.ASSETS)['sources'] if
+    matches=[s for s in rt.asset('cosine_bank',seed_assets(rt))['sources'] if
              identities&set(s.get('identity',[])) and s.get('report_observation_fingerprint')==expected]
     if len(matches)!=1:return None
     source=matches[0]
@@ -322,7 +380,7 @@ def packaged_sample(payload,rt,observations):
 
 
 def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
-    rt=runtime();seed=rt.asset('cosine_bank',rt.ASSETS);sources=[];cases=[]
+    rt=runtime();seed=rt.asset('cosine_bank',seed_assets(rt));sources=[];cases=[]
     labels={}
     for case in seed['cases']:labels.setdefault(case['source_id'],set()).add(case['label'])
     managed=set(managed_identities)
@@ -356,6 +414,11 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
     reason='；'.join(reasons) or None
     version=version or local_now().strftime('%Y%m%d%H%M%S')+'-'+uuid.uuid4().hex[:10]
     if reason:return publish_bundle(rt,None,sources,cases,managed,dataset_fingerprint,version,counts,reason)
+
+    bundled = reusable_classifier(rt, training_sources)
+    if bundled is not None:
+        return publish_bundle(rt,bundled,sources,cases,managed,dataset_fingerprint,version,counts,
+                              classifier_origin='bundled')
 
     import sklearn
     from numpy.testing import assert_allclose
@@ -393,7 +456,26 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
     return publish_bundle(rt,model,sources,cases,managed,dataset_fingerprint,version,counts)
 
 
-def publish_bundle(rt,model,sources,cases,managed,dataset_fingerprint,version,counts,reason=None):
+def reusable_classifier(rt, sources):
+    assets = seed_assets(rt)
+    manifest = rt.model_registry.read_json(assets/'manifest.json', {})
+    baseline = manifest.get('classifier_reuse') or {}
+    expected = baseline.get('training_corpus_sha256')
+    model_sha = manifest.get('files', {}).get('numeric_classifier', {}).get('sha256')
+    if not expected or not model_sha or baseline.get('model_sha256') != model_sha:
+        return None
+    if len(sources) != manifest.get('training_reports') or rt.training_corpus_digest(sources) != expected:
+        return None
+    model = rt.asset('numeric_classifier', assets)
+    rt.validate_model(model)
+    metadata = model['metadata']
+    if (model['view'] == CLASSIFIER_VIEW and metadata.get('config') == CLASSIFIER_CONFIG
+            and metadata.get('training_reports') == len(sources)):
+        return model
+    return None
+
+
+def publish_bundle(rt,model,sources,cases,managed,dataset_fingerprint,version,counts,reason=None,*,classifier_origin='retrained'):
     directory=rt.model_registry.model_root()/'versions'/version;directory.mkdir(parents=True)
     bank={'schema_version':rt.cosine_matching.VERSION,'feature_version':rt.extraction.VERSION,'view':'all_context_v2',
           'sources':sources,'cases':cases}
@@ -405,6 +487,8 @@ def publish_bundle(rt,model,sources,cases,managed,dataset_fingerprint,version,co
     rt.model_registry.atomic_json(directory/'manifest.json',{'schema_version':'default-label-assets-v1','policy':rt.POLICY,
         'feature_version':rt.extraction.VERSION,'files':files,'training_reports':len(sources),'reference_cases':len(cases),
         'dataset_fingerprint':dataset_fingerprint,'independent_test_score':None,'model_version':version,
+        'classifier_origin':classifier_origin if model is not None else None,
+        'classifier_model_id':model['metadata'].get('model_id') if model is not None else None,
         'managed_identities':sorted(managed),'classifier_disabled_reason':reason,'class_counts':counts,'extractor_sha256':{
             name:hashlib.sha256((Path(rt.__file__).parent/name).read_bytes()).hexdigest() for name in
             ('mined_log_features.py','mined_log_features_v2.py','log_message_features.py')}})

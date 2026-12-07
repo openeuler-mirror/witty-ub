@@ -56,6 +56,12 @@ def train(run, reports_root, out, model_id):
         raise ValueError('Runtime classification requires a unique domain per component')
     if expected != [portable_classifier.predict(model, vector)['label'] for vector in features]:
         raise ValueError('Portable predictions differ from the fitted estimator')
+    corpus_sha = default_matching.training_corpus_digest([
+        {'log_content_sha256': default_matching.digest(sorted(file['sha256'] for file in row['log_files']))
+         if row['log_files'] else None,
+         'vector': vector, 'labels': [evaluation.prediction(label)['component'] for label in labels]}
+        for row, vector, labels in zip(reports, features, truths)
+    ])
     model['metadata'].update(
         model_id=model_id, training_reports=len(reports),
         training_source_ids=[row['source_id'] for row in reports],
@@ -63,6 +69,7 @@ def train(run, reports_root, out, model_id):
         class_counts=dict(Counter(evaluation.prediction(label)['component']
                                   for labels in truths for label in labels)),
         observations_sha256=plan['observations_sha256'], gt_sha256=plan['gt_labels']['sha256'],
+        training_corpus_sha256=corpus_sha,
         taxonomy_sha256=plan['taxonomy']['sha256'], independent_test_score=None,
         purpose='Report-level full-data deployment classifier',
     )

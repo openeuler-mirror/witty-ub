@@ -367,12 +367,12 @@ docker run --rm -v witty-ub-opencode-data:/data -v /tmp/opencode-data:/src:ro \
 ### 内置定界报告
 
 镜像内置一份定界报告压缩包（仓库 `data/builtin-reports/builtin-diagnostic-reports.zip`），
-后端与一体容器启动时按压缩包哈希判断是否重载：
+后端与一体容器启动时检查预置报告是否已导入：
 
 1. 镜像内 `/usr/share/witty-ub/builtin-reports/reports.zip` 是只读种子；
 2. 种子与卷内 `/var/witty-ub/builtin-reports/reports.zip` 哈希不同时替换生效副本；
 3. 后台导入生效副本，成功后把压缩包哈希写入 `import-state.json`；
-4. 哈希未变化则直接跳过，重启不会重复导入。
+4. 普通升级和重启保留已导入报告及案例的确认和归档状态。清理数据库和运行数据卷后，重新导入当前安装包的预置报告。
 
 导入在后台执行，不阻塞容器启动，日志见 `/var/log/witty-ub/builtin_report_import.log`。
 报告按内容寻址：修正后的报告是新 ID，上一版本记录在状态文件中的报告会被归档其案例

@@ -52,6 +52,37 @@ def test_archive_has_verified_observations_for_every_report():
     assert keys == observations.keys()
 
 
+def test_publish_reuses_bundled_weights_only_for_matching_corpus(tmp_path, monkeypatch):
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path))
+    rt = module.runtime()
+    archive = Path(__file__).resolve().parents[4] / 'data/builtin-reports/builtin-diagnostic-reports.zip'
+    bank = rt.asset('cosine_bank', rt.ASSETS)
+    sources = {Path(source['source_id']).name: source for source in bank['sources']}
+    managed = {identity for source in sources.values() for identity in source['identity']}
+    additions = []
+    with ZipFile(archive) as reports:
+        for name in reports.namelist():
+            if not name.endswith('.json'):
+                continue
+            report = json.loads(reports.read(name))
+            source = sources[Path(name).name]
+            labels = sorted({fault['conclusion'].get('component') for fault in report['faults']}
+                            & set(rt.COMPONENT_LABELS))
+            cases = [{'id': f"{source['source_id']}#{label}", 'label': label,
+                      'source_id': source['source_id']} for label in labels]
+            additions.append({**source, 'labels': labels, 'cases': cases})
+
+    result = module.train_bundle(list(reversed(additions)), managed, 'original-corpus')
+    manifest = rt.model_registry.read_json(result['directory'] / 'manifest.json')
+    assert manifest['training_reports'] == 537
+    assert manifest['classifier_origin'] == 'bundled'
+    assert rt.asset('numeric_classifier', result['directory']) == rt.asset('numeric_classifier', rt.ASSETS)
+    assert module.reusable_classifier(rt, additions[1:]) is None
+    assert module.reusable_classifier(rt, [{**additions[0], 'log_content_sha256': 'different'}, *additions[1:]]) is None
+    assert module.reusable_classifier(rt, [{**additions[0], 'vector': {'different': 1.0}}, *additions[1:]]) is None
+    assert module.reusable_classifier(rt, [{**additions[0], 'labels': ['业务故障']}, *additions[1:]]) is None
+
+
 @pytest.mark.asyncio
 async def test_retraining_replaces_cached_seed_features_and_uses_confirmed_label(tmp_path, monkeypatch):
     from latency.services.report_review import ReportReviewService
@@ -84,9 +115,10 @@ async def test_retraining_replaces_cached_seed_features_and_uses_confirmed_label
     assert module.packaged_sample(payload, rt, observations) is None
 
 
-def test_observation_upgrade_triggers_retraining_without_case_edits(tmp_path, monkeypatch):
+def test_training_input_fingerprint_tracks_packaged_observations(tmp_path, monkeypatch):
     rt = module.runtime()
     monkeypatch.setattr(rt, 'ASSETS', tmp_path)
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(tmp_path/'registry'))
     path = tmp_path/'manifest.json'
     files = {'cosine_bank': {'sha256': 'first'}}
     path.write_text(json.dumps({'files': files}))
@@ -96,8 +128,33 @@ def test_observation_upgrade_triggers_retraining_without_case_edits(tmp_path, mo
     assert first != module.dataset_fingerprint([case()])
 
 
+def test_installation_seed_survives_package_updates(tmp_path, monkeypatch):
+    rt = module.runtime()
+    assets = tmp_path/'package'
+    assets.mkdir()
+    registry = tmp_path/'registry'
+    monkeypatch.setattr(rt, 'ASSETS', assets)
+    monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR', str(registry))
+    names = {'numeric_classifier':'model.gz', 'cosine_bank':'bank.gz'}
+    manifest = {'files': {kind: {'path': name, 'sha256': 'original'} for kind,name in names.items()}}
+    (assets/'manifest.json').write_text(json.dumps(manifest))
+    for name in names.values():
+        (assets/name).write_bytes(b'original')
+    module.preserve_seed_assets(rt)
+    assert module.seed_assets(rt) == registry/'seed'
+    first = module.dataset_fingerprint([case()])
+    manifest['files']['cosine_bank']['sha256'] = 'upgrade'
+    (assets/'manifest.json').write_text(json.dumps(manifest))
+    (assets/'bank.gz').write_bytes(b'upgrade')
+    module.preserve_seed_assets(rt)
+    assert module.dataset_fingerprint([case()]) == first
+    assert (module.seed_assets(rt)/'bank.gz').read_bytes() == b'original'
+
+
 @pytest.fixture
 def training_env(tmp_path,monkeypatch):
+    from latency.services import builtin_reports
+
     monkeypatch.setenv('WITTY_CLASSIFIER_MODEL_DIR',str(tmp_path));Service._error=None
     cases=[];builds=[];rt=module.runtime()
     async def current():return copy.deepcopy(cases)
@@ -111,6 +168,7 @@ def training_env(tmp_path,monkeypatch):
     async def worker(*args):return await asyncio.to_thread(module.train_bundle,*args)
     monkeypatch.setattr(module,'build_in_process',worker)
     monkeypatch.setattr(module,'train_bundle',build)
+    monkeypatch.setattr(builtin_reports,'import_in_progress',AsyncMock(return_value=False))
     return SimpleNamespace(cases=cases,builds=builds,build=build,rt=rt,root=tmp_path)
 
 
@@ -127,6 +185,25 @@ async def test_confirmed_add_and_delete_retrain_and_preserve_withdrawn_seed_iden
     assert 'kb_id:kb-c1' in env.builds[1]['managed']
     assert (await Service.status())['model_version']=='model-1'
     await Service.reconcile();assert len(env.builds)==2
+
+
+@pytest.mark.asyncio
+async def test_classifier_upgrade_retains_active_model_until_confirmed_cases_change(training_env, monkeypatch):
+    env = training_env
+    env.cases.append(case())
+    with monkeypatch.context() as patch:
+        patch.setattr(module, 'CLASSIFIER_VIEW', 'numeric_units')
+        patch.setattr(module, 'CLASSIFIER_CONFIG', {**module.CLASSIFIER_CONFIG, 'C': 1.0})
+        await Service.reconcile()
+    assert (await Service.status())['status'] == 'ready'
+    await Service.reconcile()
+    assert len(env.builds) == 1
+    assert (await Service.status())['model_version'] == 'model-0'
+    env.cases.append(case('added'))
+    assert (await Service.status())['status'] == 'pending'
+    await Service.reconcile()
+    assert (await Service.status())['model_version'] == 'model-1'
+    assert len(env.builds[1]['additions']) == 2
 
 
 @pytest.mark.asyncio
@@ -187,12 +264,62 @@ async def test_unacquired_database_lease_does_not_start_training(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_interrupted_initial_import_defers_training(monkeypatch):
+    from latency.services import builtin_reports
+
+    @asynccontextmanager
+    async def lease():
+        yield True
+
+    monkeypatch.setattr(Service, 'lease', lease)
+    monkeypatch.setattr(builtin_reports, 'bootstrap_incomplete', AsyncMock(return_value=True))
+    reconcile = AsyncMock()
+    monkeypatch.setattr(Service, 'reconcile', reconcile)
+    await Service.tick()
+    reconcile.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pending_changes_are_visible_while_training(training_env):
     env=training_env
     Service._write({'status':'training','attempt_fingerprint':module.fingerprint([])})
     env.cases.append(case())
     state=await Service.status();assert state['pending_changes'] and state['status']=='training'
-    assert '建议在训练完成后生成定界报告' in state['message']
+    assert '当前模型可继续用于生成定界报告' in state['message']
+
+
+@pytest.mark.asyncio
+async def test_import_in_progress_is_reported_instead_of_pending(training_env,monkeypatch):
+    from latency.services import builtin_reports
+
+    training_env.cases.append(case())
+    assert (await Service.status())['status']=='pending'
+    monkeypatch.setattr(builtin_reports,'import_in_progress',AsyncMock(return_value=True))
+    state = await Service.status()
+    assert state['status']=='importing' and not state['pending_changes']
+    assert '可使用当前模型生成定界报告' in state['message']
+
+
+@pytest.mark.asyncio
+async def test_ready_status_reports_existing_bundled_model(training_env,monkeypatch):
+    env = training_env
+    env.cases.append(case())
+
+    def bundled(*args):
+        result = env.build(*args)
+        path = result['directory']/'manifest.json'
+        env.rt.model_registry.atomic_json(path, {**json.loads(path.read_text()), 'classifier_origin':'bundled'})
+        return result
+
+    monkeypatch.setattr(module,'train_bundle',bundled)
+    await Service.reconcile()
+    state = await Service.status()
+    assert state['status']=='ready' and state['classifier_origin']=='bundled'
+    assert '已复用内置故障分类器' in state['message']
+    previous = Service._read()
+    previous.pop('classifier_origin')
+    Service._write(previous)
+    assert (await Service.status())['classifier_origin']=='bundled'
 
 
 def test_status_route_and_authenticated_manual_retry(monkeypatch):

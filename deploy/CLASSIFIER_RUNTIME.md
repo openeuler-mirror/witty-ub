@@ -21,7 +21,8 @@
       manifest.json
   fault_classifier/                    # 运行数据，普通升级保留
     active.json                        # 当前发布版本
-    training.json                      # 训练状态及已接管来源记录
+    training.json                      # 已确认案例指纹、训练状态及已接管来源
+    seed/                              # 本次安装固定的内置训练基线
     versions/<version>/
       numeric_classifier.json.gz       # 重训权重；数据不足的版本不含此文件
       cosine_bank.json.gz
@@ -60,7 +61,8 @@ install -d -m 0750 %{buildroot}/var/witty-ub/fault_classifier
 构建新包时须使用包含本次源码改动的新源码归档；本仓 `build.sh --rpm` 从已发布仓库安装 RPM，不会代为构建新 RPM。
 
 后端 systemd 单元和 RPM manager 都读取可选的 `/etc/witty-ub/classifier.env`。
-普通升级保留运行数据；后端显式执行 manager 的 `clean` 会同时清理训练权重、状态和缓存，使其与清空后的案例库一致。
+普通升级保留数据库案例、预置报告导入状态、已发布模型和本机训练基线。
+后端显式执行 manager 的 `clean` 会同时清理训练权重、状态、种子和缓存，使其与清空后的案例库一致。
 初始资源仍由 RPM 管理。部署管理器会检查分类器资源；旧包缺少资源时会提示升级并停止部署或启动。
 
 ## 分离部署
@@ -88,4 +90,5 @@ WITTY_CLASSIFIER_MODEL_DIR=/mnt/witty-classifier
 
 `GET /diag_case_library/classifier/status` 查看状态和版本；案例库顶部显示同一状态。
 训练完成后检查 `active.json` 指向的版本目录；生成报告的 `label_matching.decision.model_id`
-应与该版本一致。数据不足时该版本仅有当前 K4 参考库，报告记录 `insufficient_training_data`。
+应与该目录 `manifest.json` 的 `classifier_model_id` 对应。复用内置权重时，模型 ID 保留内置版本。
+数据不足时该版本仅有当前 K4 参考库，报告记录 `insufficient_training_data`。

@@ -1,5 +1,6 @@
 """Refresh all report observations in the K4 bank, retaining verified reference case IDs."""
 import argparse
+from collections import Counter
 import gzip
 import hashlib
 import json
@@ -8,6 +9,38 @@ from zipfile import ZipFile
 
 from prepare_domain_component_loo import file_sha, read_gzip
 import default_matching as runtime
+
+
+def archive_classifier_reuse(archive, sources, model, model_sha):
+    """Derive the original deployment's reuse baseline from the frozen report archive."""
+    metadata = model['metadata']
+    by_name = {Path(source['source_id']).name: source for source in sources}
+    training_names = set(metadata['training_source_ids'])
+    if len(by_name) != len(sources) or set(by_name) != training_names:
+        return None
+    labeled = []
+    with ZipFile(archive) as reports:
+        for entry in reports.infolist():
+            if entry.is_dir() or not entry.filename.endswith('.json'):
+                continue
+            source = by_name.pop(Path(entry.filename).name, None)
+            if source is None:
+                return None
+            payload = json.loads(reports.read(entry))
+            if runtime.report_observation_key(payload) != source['report_observation_key']:
+                return None
+            components = {(fault.get('conclusion') or {}).get('component') for fault in payload['faults']}
+            labels = sorted(components.intersection(model['classes']))
+            labeled.append({**source, 'labels': labels})
+    counts = Counter(label for source in labeled for label in source['labels'])
+    if by_name or len(labeled) != metadata['training_reports'] or counts != metadata['class_counts']:
+        return None
+    corpus_sha = runtime.training_corpus_digest(labeled)
+    training_sha = metadata.get('training_corpus_sha256')
+    if corpus_sha is None or (training_sha and corpus_sha != training_sha):
+        return None
+    return {'training_corpus_sha256': corpus_sha, 'model_sha256': model_sha,
+            'label_source': 'offline_ground_truth' if training_sha else 'packaged_report_archive'}
 
 
 def package(assets, archive, observations):
@@ -65,6 +98,8 @@ def package(assets, archive, observations):
     if remaining or references:
         raise ValueError(f'Archive missing {len(remaining)} frozen reports or {len(references)} reference sources')
 
+    model = runtime.asset('numeric_classifier', assets)
+    reuse = archive_classifier_reuse(archive, sources, model, manifest['files']['numeric_classifier']['sha256'])
     path = assets / 'cosine_bank.json.gz'
     encoded = json.dumps({**bank, 'sources': sources}, ensure_ascii=False, allow_nan=False, sort_keys=True,
                          separators=(',', ':')).encode()
@@ -76,6 +111,9 @@ def package(assets, archive, observations):
         'path': path.name, 'sha256': file_sha(path), 'reports': len(sources),
         'archive_sha256': file_sha(archive),
     }
+    manifest.pop('classifier_reuse', None)
+    if reuse is not None:
+        manifest['classifier_reuse'] = reuse
     tmp = manifest_path.with_suffix('.tmp')
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
     tmp.replace(manifest_path)

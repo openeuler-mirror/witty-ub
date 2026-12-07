@@ -503,7 +503,7 @@ do_clean() {
         case "$WITTY_CLASSIFIER_MODEL_DIR" in
             /*)
                 rm -f -- "$WITTY_CLASSIFIER_MODEL_DIR/active.json" "$WITTY_CLASSIFIER_MODEL_DIR/training.json"
-                rm -rf -- "$WITTY_CLASSIFIER_MODEL_DIR/versions" "$WITTY_CLASSIFIER_MODEL_DIR/samples" "$WITTY_CLASSIFIER_MODEL_DIR/jobs"
+                rm -rf -- "$WITTY_CLASSIFIER_MODEL_DIR/versions" "$WITTY_CLASSIFIER_MODEL_DIR/samples" "$WITTY_CLASSIFIER_MODEL_DIR/jobs" "$WITTY_CLASSIFIER_MODEL_DIR/seed"
                 ;;
             *) _warn "模型目录不是绝对路径，跳过清理: $WITTY_CLASSIFIER_MODEL_DIR" ;;
         esac
