@@ -12,7 +12,10 @@
       同名侧车 .json（原样报告数据，供前端列表展示与复现渲染）。
       WITTY_REPORT_DIR 未设置时回落 /tmp/reports（本地调试用）。
     - 显式传 out.html 时按该路径输出，侧车写到同目录同名。
-    - ``--validate-only`` 只加载并校验 JSON，不加载模板、不写 HTML/侧车。
+    - 若标签 JSON 旁存在同名 ``.matching`` 观测旁车目录（标签步骤产出），渲染会把
+      它复制到报告同目录的 ``<stem>.matching/``，使 HTML / 侧车 / 观测旁车同目录，
+      供自动训练与重渲染按原文复用；没有旁车时该步骤自动跳过。
+    - ``--validate-only`` 只加载并校验 JSON，不加载模板、不写 HTML/侧车/观测旁车。
     - 成功时只回显 ≤15 行摘要；数据/校验失败 exit 2，模板缺失 exit 3，
       缺 jinja2 exit 4，写盘失败 exit 5。
 """
@@ -27,6 +30,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -1247,6 +1251,37 @@ def write_report_files(
     return sidecar_path
 
 
+def companion_directory(data_path: Path) -> Path | None:
+    """定位观测旁车目录：与标签 JSON 同名的 ``.matching``（标签步骤写在其旁边）。"""
+    if data_path.parent.name.endswith(".matching"):
+        return data_path.parent
+    candidate = data_path.with_name(data_path.stem + ".matching")
+    return candidate if candidate.is_dir() else None
+
+
+def relocate_companions(data_path: Path, out_path: Path) -> Path | None:
+    """把观测旁车放到与报告同目录的 ``<stem>.matching/``，供训练与重渲染按原文复用。
+
+    标签步骤（``generate_report.py``）把观测旁车写在标签 JSON 旁边；渲染在此把它们
+    复制到最终报告目录，使 ``.html`` / ``.json`` / 旁车同目录。旁车已经在位时不动，
+    复制而非搬移，保证同一份标签 JSON 可以重复渲染。
+    """
+    source = companion_directory(data_path)
+    if source is None:
+        return None
+    target = out_path.with_name(out_path.stem + ".matching")
+    if source.resolve() != target.resolve():
+        try:
+            shutil.copytree(source, target, dirs_exist_ok=True)
+        except OSError as exc:
+            raise Fatal(
+                f"观测旁车写盘失败: {exc}",
+                f"从 {source} 复制到 {target}",
+                code=5,
+            ) from exc
+    return target
+
+
 class CleanupOutcome(NamedTuple):
     removed: list[str]
     kept: dict[str, str]
@@ -1345,6 +1380,9 @@ def cleanup_old_reports(
             old.unlink(missing_ok=True)
             if remove_sidecar:
                 old.with_suffix(".json").unlink(missing_ok=True)
+                shutil.rmtree(
+                    old.with_name(old.stem + ".matching"), ignore_errors=True
+                )
         except OSError as exc:
             kept[old.stem] = f"删除失败: {exc}"
             error = error or str(exc)
@@ -1478,12 +1516,18 @@ def main(argv=None) -> int:
         html = render_report_html(data, template_path, data_path)
         out_path = output_path(args, data)
         sidecar_path = write_report_files(data, html, out_path, args.no_sidecar)
+        companion_path = (
+            None if args.no_sidecar else relocate_companions(data_path, out_path)
+        )
     except Fatal as exc:
         return print_fatal(exc)
 
     print(f"✔ {out_path}  ({len(html.encode('utf-8')):,} bytes)")
     if sidecar_path is not None:
         print(f"  侧车 {sidecar_path.name}  ({sidecar_path.stat().st_size:,} bytes)")
+    if companion_path is not None:
+        count = sum(1 for _ in companion_path.iterdir())
+        print(f"  观测旁车 {companion_path.name}/  ({count} 个文件)")
     print("  章节 " + str(len(section_names(data))) + ": " + " · ".join(section_names(data)))
     print("  故障 " + faults_line(data))
     print("  统计 " + stats_line(data))

@@ -175,6 +175,7 @@ def _historical_classification(target, matched, cases, query_identities, compone
     modes = baseline_matching.extract_report({'faults': [target]})['failure_mode_ids']
     suggestion = default_matching.suggest_second_level(
         modes, matched, cases, fault_types_for_case_label(component), query_identities,
+        matched.get('query_features'),
     )
     if suggestion['label']:
         return (classification_from_case_labels(component, suggestion['label']),

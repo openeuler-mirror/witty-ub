@@ -158,15 +158,41 @@ def rank_knowledge(query, references, cases, decision, excluded_sources=(), quer
     return [row for row in rows if row['score_norm'] > 0]
 
 
-def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_identities=()):
-    """Look for agreement from distinct sources with the same observed failure mode."""
+def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_identities=(), query_vector=None):
+    """Predict the second-level label from concept-key cosine similarity within the
+    component selected by the model; fall back to same-mode case consensus."""
     if not allowed_labels:
         return {'label': None, 'reason': 'no_allowed_second_level_labels'}
+    first = matched['decision']['label']
+    concept_keys = [key for key, value in (query_vector or {}).items()
+                    if value and key.startswith('query:semantic:C:')]
+    if len(concept_keys) >= 2:
+        references = {'schema_version': cosine_matching.VERSION, 'sources': [], 'cases': []}
+        reference_cases = [case for case in cases or [] if case.get('status') == 'confirmed'
+                           and case.get('label') == first and case.get('second_level_label') in allowed_labels]
+        if reference_cases:
+            rows, _ = cosine_matching.rank(query_vector, references, reference_cases, (),
+                                           tuple(query_identities), labels={first},
+                                           require_shared_evidence=False,
+                                           key_prefixes=('query:semantic:C:',))
+            rows = [row for row in rows if row['score_norm'] > 0]
+            # Guard: a single shared concept key makes every candidate score 1.0, so an
+            # unresolved tie must fall back to the mode-consensus path instead.
+            if len(rows) >= 2 and rows[0]['score_norm'] <= rows[1]['score_norm']:
+                rows = []
+            if rows:
+                label = rows[0]['second_level_label']
+                support = []
+                for row in rows:
+                    if row['second_level_label'] != label:
+                        break
+                    support.append(row['case_id'])
+                return {'label': label, 'supporting_case_ids': support,
+                        'reason': 'concept_key_similarity'}
     modes = {mode for mode in fault_modes if re.fullmatch(baseline_matching.MODE_PART, mode)}
     if not modes:
         return {'label': None, 'reason': 'no_fault_failure_mode'}
 
-    first = matched['decision']['label']
     eligible = {case['id']: case for case in cases or [] if case.get('status') == 'confirmed'
                 and case.get('label') == first and case.get('second_level_label') in allowed_labels}
     query_identities = set(query_identities)
@@ -278,6 +304,7 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     disagreement=bool(used_classifier and retrieval['label'] and
                       decision['label']!=retrieval['label'])
     result = {'policy':POLICY,'engine':POLICY,'decision':decision,'retrieval_decision':retrieval,'candidates':rows,
+        'query_features':all_features,
         'knowledge_candidates':rank_knowledge(all_features,references,knowledge_cases,decision,
                                              excluded,query_identities),
         'fallback_used':decision['fallback_used'],'disagreement':disagreement,'excluded_source_ids':sorted(excluded),
