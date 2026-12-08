@@ -326,6 +326,15 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     if mami_hit and mami_weight:
         decision=dict(retrieval);decision.update(method='mami_fused_cosine_k4',mami_applied=True,
                                                   mami_weight=mami_weight,fallback_reason='mami_fusion')
+    elif decision.get('override_method') == 'two_target_retry_recovery' and retrieval['label'] == 'OS故障':
+        template_rows, _ = cosine_matching.rank(
+            all_features, references, cases, excluded, query_identities, key_prefixes=('mined2:templates:',),
+        )
+        template_vote = cosine_matching.decide(template_rows)
+        decision['template_k4'] = {key: template_vote[key] for key in
+                                   ('label', 'vote_method', 'distribution', 'supporting_case_ids')}
+        if template_vote['label'] == 'OS故障':
+            decision.update(label='OS故障', override_method='two_target_retry_os_consensus')
     used_classifier = decision['method'] in CLASSIFIER_METHODS.values()
     decision.update(policy=POLICY,fallback_used=not used_classifier)
     disagreement=bool(used_classifier and retrieval['label'] and

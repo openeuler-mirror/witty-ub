@@ -36,6 +36,8 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 
 加权模型首选 Worker、硬件排第二或第三时，还检查两个不同目标的重试记录。同一集群、源 IP 和 PID 的 Worker 在 5 秒内用不同 trace 发起两次对端重连。每个目标的 access 日志都须在对应 trace、同一对象列表的 `DS_POSIX_REMOTE_MGET` 上先记录 `1006`，随后 5 秒内返回 `0` 且字节数大于零。源端配对与各目标的重试耗时分别按本机时间计算。满足条件时记录 `override_method=two_target_retry_recovery`，并存下两个目标、trace、对象与返回字节数。原先的对端活动规则同时命中时，优先沿用其决策记录。
 
+仅当上述双目标重试分支生效且全特征 K4 首选 OS 时，用同一候选库、同一故障范围和同源排除条件，只以日志模板特征（`mined2:templates:`）重新计算余弦相似度并执行相同的 K4 投票。两次均选 OS 时，最终组件改为 `OS故障`，记录 `override_method=two_target_retry_os_consensus`。模板投票选其他组件或缺少可比模板时，仍判硬件。`retrieval_decision` 记录全特征投票，`decision.template_k4` 记录实际执行的模板投票及其支持案例。
+
 保持 v6 同版单位规则：显式 ns/us/ms/s 等单位会转换，裸字段仅推断 us/ms 后缀；
 其他未识别单位的裸值保留为 `value`，不假定为微秒。扩展单位规则须升级提取器并重建部署资源。
 

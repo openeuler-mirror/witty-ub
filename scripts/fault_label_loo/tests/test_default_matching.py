@@ -165,6 +165,45 @@ class DefaultPolicyTests(unittest.TestCase):
         q['status_codes'] = ['3']
         self.assertEqual(decision()['method'], 'misoperation_rule')
 
+    def test_two_target_retry_os_review_requires_both_votes_in_the_same_scope(self):
+        q, s, r, c, model, bank = fixtures()
+        model['view'] = 'all_context_v2'
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        model['coefficients'][model['classes'].index('Worker故障')] = [4.]
+        c['families']['templates'] = {'remote_read': 1.}
+        template = 'mined2:templates:remote_read'
+        query = extraction.vector('all_context_v2', cosine_matching.observed_vector(q, s, r), c)
+        retry = 'two_target_retry_recovery'
+        for branch, full_label, template_label, expected_method in (
+            (retry, 'OS故障', 'OS故障', 'two_target_retry_os_consensus'),
+            (retry, 'OS故障', '硬件故障', retry),
+            (retry, 'OS故障', None, retry),
+            (retry, '硬件故障', 'OS故障', retry),
+            ('peer_activity_5s', 'OS故障', 'OS故障', 'peer_activity_5s'),
+        ):
+            with self.subTest(branch=branch, full=full_label, template=template_label):
+                cases = [
+                    dict(id='same-source', label='Worker故障', all_context_vector=query),
+                    dict(id='same-identity', identity=['query'], label='Worker故障', all_context_vector=query),
+                    dict(id='full', label=full_label, all_context_vector={k:v for k,v in query.items() if k != template}),
+                ]
+                if template_label:
+                    cases.append(dict(id='template', label=template_label, all_context_vector={template:1.}))
+                with patch.object(engine.peer_activity, 'select_override', return_value=(branch, {'support': branch})):
+                    matched = engine.match(q, cases, s, r, c, model=model, references=bank,
+                                           excluded_sources=['same-source'], query_identities=['query'], knowledge_cases=[])
+                decision = matched['decision']
+                self.assertEqual(matched['retrieval_decision']['label'], full_label)
+                self.assertEqual(decision['classifier_label'], 'Worker故障')
+                self.assertEqual(decision['peer_activity']['support'], branch)
+                self.assertEqual(decision['override_method'], expected_method)
+                self.assertEqual(decision['label'], 'OS故障' if expected_method == 'two_target_retry_os_consensus' else '硬件故障')
+                if branch == retry and full_label == 'OS故障':
+                    self.assertEqual(decision['template_k4']['label'], template_label)
+                    self.assertEqual(decision['template_k4']['supporting_case_ids'], ['template'] if template_label else [])
+                else:
+                    self.assertNotIn('template_k4', decision)
+
     def test_generated_report_uses_final_label_for_live_knowledge_cases(self):
         q, s, r, c, model, bank = fixtures()
         data = report_data()
