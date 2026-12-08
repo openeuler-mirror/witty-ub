@@ -43,7 +43,7 @@ Agent 通过共享模型目录读取已发布版本，以标准库推理。每�
 
 需要用真实标签挖掘更有区分力的日志模式时，参见
 [监督特征挖掘](references/SUPERVISED_FEATURE_MINING.md)。候选提取器不读取 GT；
-标签仅用于离线关联分析和训练；内置和后台重训模型均使用 `all_context_v2` 合并特征。默认流程使用按特征族加权的模型，模型首选 Worker 时按同集群对端活动或两个目标各自重试成功的证据检查是否改判。仅在双目标重试成功分支，全特征 K4 和日志模板 K4 均选 OS 时改判 OS，详见 `references/DEFAULT_LABEL_POLICY.md`。
+标签仅用于离线关联分析和训练；内置和后台重训模型均使用 `all_context_v2` 合并特征。默认流程使用按特征族加权的模型，模型首选 Worker 时按同集群对端活动或两个目标各自重试成功的证据检查是否改判。仅在双目标重试成功分支，全特征 K4 和日志模板 K4 均选 OS 时改判 OS。随后依据驱动调用、双客户端超时、Jetty 导入及 TCP 回退记录复核软件组件；报告逐故障记录采用或撤回改判的证据。详见 `references/DEFAULT_LABEL_POLICY.md`。
 
 输入：本次现场证据（KVCache `/stats/*`、BRPC `/brpc-diagnosis/*`）或已完成的诊断结论。
 输出：候选案例列表，每条带分布特征软匹配分、L1/L2/L5 逐级判定与 applicability。

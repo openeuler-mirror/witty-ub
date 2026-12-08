@@ -46,6 +46,11 @@ def main(argv=None):
                 args.log_dir, [default_matching.peer_activity.fault_trace_ids(fault)])
         if witness:
             context['peer_activity'] = witness
+        software = default_matching.software_evidence
+        anchors = software.report_anchors(payload) if args.fault_index is None else software.anchors(fault)
+        evidence, = software.scan(args.log_dir, [anchors])
+        if evidence:
+            context['software_evidence'] = evidence
         context['provenance']['source_identities']=default_matching.identities(payload)
         args.out.with_name(args.out.stem+'.mined.json').write_text(json.dumps(context,ensure_ascii=False,allow_nan=False)+'\n')
     else:

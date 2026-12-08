@@ -240,7 +240,7 @@ def _apply_label(target, matched, cases, query_identities):
     }
 
 
-def _fault_observations(faults, log_dir, peer_witnesses=None):
+def _fault_observations(faults, log_dir, peer_witnesses=None, software_witnesses=None):
     """Partition original log rows by cited trace before running the shared extractors."""
     trace_ids = [default_matching.peer_activity.fault_trace_ids(fault) for fault in faults]
     owners = defaultdict(list)
@@ -269,7 +269,8 @@ def _fault_observations(faults, log_dir, peer_witnesses=None):
 
         for i, (fault, ids, directory) in enumerate(zip(faults, trace_ids, directories)):
             observations = default_matching.observe({'faults': [fault]}, directory if directory.exists() else None,
-                peer_witness=None if peer_witnesses is None else peer_witnesses[i])
+                peer_witness=None if peer_witnesses is None else peer_witnesses[i],
+                software_witness=None if software_witnesses is None else software_witnesses[i])
             context = observations[3]
             context['provenance']['trace_filter'] = ids
             yield observations
@@ -293,7 +294,13 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
     assets_dir=default_matching.model_registry.active_directory() or default_matching.ASSETS
     trace_groups = [default_matching.peer_activity.fault_trace_ids(f) for f in faults] if len(targets) > 1 else []
     report_peer, fault_peers = default_matching.peer_activity.scan(log_dir, trace_groups)
-    profile,structured,raw,context=default_matching.observe(observed_payload,log_dir,peer_witness=report_peer)
+    software = default_matching.software_evidence
+    groups = [software.report_anchors(observed_payload)]
+    if len(targets) > 1:
+        groups.extend(software.anchors(f) for f in faults)
+    report_software, *fault_software = software.scan(log_dir, groups)
+    profile,structured,raw,context=default_matching.observe(observed_payload,log_dir,peer_witness=report_peer,
+                                                           software_witness=report_software)
     hashes=_write_evidence(directory,'report',profile,structured,raw,context)
     knowledge_cases = cases
     decision_cases = cases
@@ -322,7 +329,7 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
         _apply_label(target, matched, knowledge_cases, query_identities)
         _apply_knowledge_matches(target,matched,knowledge_cases)
     else:
-        for index, observations in enumerate(_fault_observations(faults, log_dir, fault_peers)):
+        for index, observations in enumerate(_fault_observations(faults, log_dir, fault_peers, fault_software)):
             target = faults[index]
             stem = f'fault-{index}'
             fault_hashes = _write_evidence(directory, stem, *observations)

@@ -165,6 +165,27 @@ class DefaultPolicyTests(unittest.TestCase):
         q['status_codes'] = ['3']
         self.assertEqual(decision()['method'], 'misoperation_rule')
 
+    def test_software_evidence_refines_only_weighted_classifier_decisions(self):
+        q, s, r, c, model, bank = fixtures()
+        model['view'] = 'all_context_v2'
+        model['coefficients'][model['classes'].index('Worker故障')] = [4.]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'kvcache.INFO.log'
+            log.write_text('2026-12-01T12:12:12 | W | urma_manager.cpp:2 | worker | 1:2 | t | cluster | Failed to import target jetty\n')
+            c['software_evidence'], = engine.software_evidence.scan(tmp, [{'t'}])
+
+        def match(**kwargs):
+            return engine.match(q, None, s, r, c, model=model, references=bank, **kwargs)['decision']
+
+        self.assertEqual(match()['label'], 'Worker故障')
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        decision = match()
+        self.assertEqual((decision['classifier_label'], decision['label']), ('Worker故障', 'URMA故障'))
+        self.assertEqual(decision['software_selection']['steps'][0]['rows'][0]['line'], 1)
+        self.assertNotIn('software_selection', match(allow_classifier=False))
+        q['status_codes'] = ['3']
+        self.assertEqual(match()['method'], 'misoperation_rule')
+
     def test_two_target_retry_os_review_requires_both_votes_in_the_same_scope(self):
         q, s, r, c, model, bank = fixtures()
         model['view'] = 'all_context_v2'

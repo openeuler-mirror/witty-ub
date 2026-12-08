@@ -17,6 +17,7 @@ import mined_log_features_v2 as extraction
 import portable_classifier
 import model_registry
 import peer_activity
+import software_evidence
 import family_training
 
 POLICY='numeric-units-classifier-cosine-fallback-v1'
@@ -85,12 +86,16 @@ def report_observation_key(payload):
 _SCAN_LOG_DIR = object()
 
 
-def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR):
+def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR):
     profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
     context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
     witness = peer_activity.scan(log_dir)[0] if peer_witness is _SCAN_LOG_DIR else peer_witness
     if witness:
         context['peer_activity'] = witness
+    if software_witness is _SCAN_LOG_DIR:
+        software_witness, = software_evidence.scan(log_dir, [software_evidence.report_anchors(payload)])
+    if software_witness:
+        context['software_evidence'] = software_witness
     return profile,structured,raw,context
 
 
@@ -336,6 +341,9 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
         if template_vote['label'] == 'OS故障':
             decision.update(label='OS故障', override_method='two_target_retry_os_consensus')
     used_classifier = decision['method'] in CLASSIFIER_METHODS.values()
+    if (decision['method'] == CLASSIFIER_METHODS['all_context_v2']
+            and model['metadata'].get('family_weights') == family_training.WEIGHTS):
+        software_evidence.apply(decision, context.get('software_evidence') or {})
     decision.update(policy=POLICY,fallback_used=not used_classifier)
     disagreement=bool(used_classifier and retrieval['label'] and
                       decision['label']!=retrieval['label'])

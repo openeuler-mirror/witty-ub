@@ -169,3 +169,14 @@ Docker 的前后端角色共享持久卷 `witty-ub-classifier-models`。跨机�
 `GET /diag_case_library/classifier/status` 返回状态；
 `POST /diag_case_library/classifier/retrain` 沿用操作人校验用于失败重试。
 仓库根 `scripts/fault_label_loo/` 保留离线资源构建及评估流程；生产自动训练由后端调度，报告流程不拟合。
+
+### Worker 与软件组件的日志复核
+
+加权合并特征分类器完成对端活动及 OS 投票后，按以下顺序复核。每个故障只用自身 `evidence_traces` 的代表 trace 作锚点。报告级复核使用主故障的代表 trace。
+
+1. 当前为 Worker 时，同文件、集群、主机、PID:TID、代表 trace 中，负返回值且 errno 非零的 `urma_tlv_ioctl` 之后 1 秒内出现 Jetty 导入失败，选 UDMA。
+2. 同集群两个 SDK 主机在不同 trace 上对同一 Worker 地址和端口报 Create 最终 RPC deadline，间隔不超过 5 秒且至少一条为代表 trace，选 Worker。
+3. 余下 Worker 的代表 trace 出现 Jetty 导入失败且无第一条的驱动配对时，试选 URMA。若同一集群、Worker、客户端操作的两条代表 trace 分别出现 Worker 导入失败并伴随 SDK 失败，以及 Worker 写完成超时并伴随 SDK 1010 终态，则撤回本次改判。后者须匹配 URMA 请求号和源、目的地址。
+4. 余下 Worker 在采集范围内出现成功回退 TCP 时试选容器。若同一代表 trace、集群及对象上，一个 Worker 的 REMOTE_GET 返回 2005，另一 Worker 的 GET 与 SDK GET 均成功且非零字节数相同，则撤回本次改判。
+
+最终选择及日志位置记在 `decision.software_selection.steps`。成功回退 TCP 是采集级间接信号。两条撤回条件仅作用于本轮对应的试选。业务误操作、分类器退化及显式融合路径沿用各自的决策。
