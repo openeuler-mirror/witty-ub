@@ -58,7 +58,7 @@ class DefaultPolicyTests(unittest.TestCase):
                 "status_codes": ["1004"], "operation": "GET"}
         rows = [
             {**base, "id": "wrong-label", "first_level_label": "Worker故障"},
-            {**base, "id": "hardware", "case_no": "UB-CASE-000002", "symptom_summary": "历史硬件现象",
+            {**base, "id": "hardware", "verification_json": {"closed_loop": True}, "case_no": "UB-CASE-000002", "symptom_summary": "历史硬件现象",
              "second_level_label": HARDWARE_CLASSIFICATION['type']},
             {**base, "id": "draft", "status": "draft"},
             {**base, "id": "operation-only", "status_codes": []},
@@ -87,7 +87,8 @@ class DefaultPolicyTests(unittest.TestCase):
             html = (root / "report.html").read_text()
             matches = json.loads((root / "report.matching/report.matches.json").read_text())
 
-        self.assertEqual(matches["retrieval_decision"]["label"], "Worker故障")
+        self.assertEqual([row["case_id"] for row in matches["candidates"]], ["hardware"])
+        self.assertEqual(matches["retrieval_decision"]["label"], "硬件故障")
         self.assertEqual(matches["decision"]["label"], "硬件故障")
         self.assertEqual([row["case_id"] for row in matches["knowledge_candidates"]], ["hardware"])
         fault = result["faults"][0]

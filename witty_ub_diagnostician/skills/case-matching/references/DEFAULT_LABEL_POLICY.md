@@ -7,13 +7,12 @@
 
 ```bash
 python3 ../diagnostic-report-generation/scripts/generate_report.py \
-  /path/draft.json /path/report.html --log-dir /path/raw_logs
+  /path/draft.json /path/report.html --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}" --log-dir /path/raw_logs
 ```
 
 此命令提取日志观测，使用模型声明的特征表示做报告级分类，同时计算全特征余弦 K4 并渲染报告。
-标签退化投票默认使用当前发布的参考库，无发布版本时使用内置资源。
-`--cases` 提供候选信封。`--api-base` 显式使用案例库中已验证的候选进行标签退化投票。
-部署中配置 `WITTY_API_BASE` 时，报告自动跨库读取已确认案例用于展示。
+在线生成默认从 API 读取已确认案例用于报告展示，K4 使用其中已验证闭环的案例。地址由 `--api-base` 或环境变量 `WITTY_API_BASE` 提供。
+离线复现时，`--cases` 可指定固定候选。省略候选和地址时使用当前发布的参考库，无发布版本时使用内置资源。
 `--labels-only` 导出同一路径生成的标签 JSON；`--classifier-model` 仅用于显式覆盖。
 
 初始资源在本 skill 的 `assets/default_label_policy/`，后台重训后优先读取共享目录的已发布版本：
