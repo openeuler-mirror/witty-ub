@@ -78,7 +78,7 @@ def dataset_fingerprint(cases):
     manifest = json.loads((seed_assets(rt)/'manifest.json').read_bytes())
     inputs = {'cases':cases,'features':rt.extraction.VERSION,
         'training_policy':[MIN_TRAINING_REPORTS,MIN_REPORTS_PER_CLASS,rt.COMPONENT_LABELS],
-        'classifier':{'view':CLASSIFIER_VIEW,'config':CLASSIFIER_CONFIG},
+        'classifier':{'view':CLASSIFIER_VIEW,'config':CLASSIFIER_CONFIG,'family_weights':rt.family_training.WEIGHTS},
         'bundled_classifier_reuse':manifest.get('classifier_reuse'),
         'bundled_classifier_sha256':manifest['files'].get('numeric_classifier',{}).get('sha256'),
         'skip_unlabeled_faults_individually': True,
@@ -190,16 +190,18 @@ class FaultClassifierService:
         FaultClassifierService._error=None
         registry=runtime().model_registry
         active=registry.active_directory()
-        if (state.get('confirmed_cases_fingerprint') == confirmed_digest
+        if (state.get('family_weights') == runtime().family_training.WEIGHTS
+                and state.get('confirmed_cases_fingerprint') == confirmed_digest
                 and (state.get('status') == 'idle' or (active is not None and state.get('status') in
                      ('ready', 'insufficient_data') and state.get('model_version') == active.name))):
             return
         if active is not None:
             manifest=registry.read_json(active/'manifest.json',{})
-            if (manifest.get('confirmed_cases_fingerprint') == confirmed_digest
+            if ((manifest.get('family_weights') == runtime().family_training.WEIGHTS
+                     and manifest.get('confirmed_cases_fingerprint') == confirmed_digest)
                     or manifest.get('dataset_fingerprint') == digest):
                 state.update(status='insufficient_data' if manifest.get('classifier_disabled_reason') else 'ready',
-                    trained_fingerprint=digest,model_version=active.name,
+                    trained_fingerprint=digest,model_version=active.name, family_weights=runtime().family_training.WEIGHTS,
                     confirmed_cases_fingerprint=confirmed_digest,
                     classifier_origin=manifest.get('classifier_origin'),
                     training_reason=manifest.get('classifier_disabled_reason'),class_counts=manifest.get('class_counts',{}),
@@ -209,7 +211,7 @@ class FaultClassifierService:
                 FaultClassifierService._error=None;FaultClassifierService._write(state);return
         if state.get('status')=='failed' and state.get('attempt_fingerprint')==digest:return
         if active is None and not current and not state.get('managed_identities'):
-            FaultClassifierService._write({'status':'idle','trained_fingerprint':digest,
+            FaultClassifierService._write({'status':'idle','trained_fingerprint':digest,'family_weights':runtime().family_training.WEIGHTS,
                 'confirmed_cases_fingerprint':confirmed_digest,'managed_identities':[]});return
         identities=set(state.get('managed_identities',[]))
         for case in current:
@@ -240,14 +242,14 @@ class FaultClassifierService:
             else:
                 rt=runtime();manifest_path=candidate['directory']/'manifest.json'
                 manifest=rt.model_registry.read_json(manifest_path,{})
-                manifest.update(skipped_case_count=len(skipped),confirmed_case_count=len(current),
+                manifest.update(family_weights=rt.family_training.WEIGHTS, skipped_case_count=len(skipped),confirmed_case_count=len(current),
                                 confirmed_cases_fingerprint=confirmed_digest)
                 rt.model_registry.atomic_json(manifest_path,manifest)
                 rt.model_registry.atomic_json(rt.model_registry.model_root()/'active.json',{'version':candidate['version']})
                 published=True
                 state.update(status='insufficient_data' if candidate.get('training_reason') else 'ready',
                     training_reason=candidate.get('training_reason'),class_counts=candidate.get('class_counts',{}),
-                    trained_fingerprint=digest,completed_at=now(),
+                    trained_fingerprint=digest,completed_at=now(),family_weights=rt.family_training.WEIGHTS,
                     confirmed_cases_fingerprint=confirmed_digest,
                     classifier_origin=manifest.get('classifier_origin'),
                     model_version=candidate['version'],sample_count=candidate['sample_count'],
@@ -421,43 +423,22 @@ def train_bundle(additions,managed_identities,dataset_fingerprint,version=None):
                               classifier_origin='bundled')
 
     import sklearn
-    from numpy.testing import assert_allclose
-    from sklearn.feature_extraction import DictVectorizer
-    from sklearn.preprocessing import MaxAbsScaler
-    from sklearn.linear_model import LogisticRegression
-    from threadpoolctl import threadpool_limits
 
-    features = [source['vector'] for source in training_sources]
-    with threadpool_limits(limits=1):
-        dictionary=DictVectorizer();x=dictionary.fit_transform(features);scaler=MaxAbsScaler();x=scaler.fit_transform(x)
-        indices=[];target=[];weight=[]
-        for i,source in enumerate(training_sources):
-            for label in source['labels']:indices.append(i);target.append(label);weight.append(1/len(source['labels']))
-        classifier=LogisticRegression(C=CLASSIFIER_CONFIG['C'],class_weight=CLASSIFIER_CONFIG['class_weight'],
-                                      solver='lbfgs',max_iter=1200,tol=1e-4)
-        classifier.fit(x[indices],target,sample_weight=weight)
-    model={'schema_version':rt.portable_classifier.VERSION,'kind':'logistic','view':CLASSIFIER_VIEW,
-        'classes':classifier.classes_.tolist(),'feature_names':dictionary.get_feature_names_out().tolist(),
-        'coefficients':(classifier.coef_/scaler.scale_).tolist(),'intercept':classifier.intercept_.tolist(),
-        'metadata':{'feature_version':rt.extraction.VERSION,'view':CLASSIFIER_VIEW,
-            'model_id':version,'training_reports':len(training_sources),
-            'training_source_ids':[s['source_id'] for s in training_sources],
-            'config':CLASSIFIER_CONFIG,
-            'dataset_fingerprint':dataset_fingerprint,'independent_test_score':None,'sklearn_version':sklearn.__version__,
-            'prediction_before_training':[{'source_id':s['source_id'],**s['prediction_before_training']}
-                for s in training_sources if s.get('prediction_before_training')]}}
+    model = rt.family_training.fit([source['vector'] for source in training_sources],
+                                   [source['labels'] for source in training_sources], CLASSIFIER_CONFIG)
+    model['metadata'].update(
+        model_id=version, training_reports=len(training_sources),
+        training_source_ids=[s['source_id'] for s in training_sources], dataset_fingerprint=dataset_fingerprint,
+        independent_test_score=None, sklearn_version=sklearn.__version__,
+        prediction_before_training=[{'source_id':s['source_id'],**s['prediction_before_training']}
+                                    for s in training_sources if s.get('prediction_before_training')])
     rt.validate_model(model)
-    # Rounding can change the winning label when scores are tied to machine precision.
-    portable_scores = [rt.portable_classifier.predict(model, vector)['scores'] for vector in features]
-    assert_allclose(
-        [[scores[label] for label in model['classes']] for scores in portable_scores],
-        classifier.predict_proba(x), rtol=1e-10, atol=1e-12,
-    )
     return publish_bundle(rt,model,sources,cases,managed,dataset_fingerprint,version,counts)
 
 
 def reusable_classifier(rt, sources):
-    assets = seed_assets(rt)
+    # The seed pins training observations. The shipped weights represent the current fitting recipe.
+    assets = rt.ASSETS
     manifest = rt.model_registry.read_json(assets/'manifest.json', {})
     baseline = manifest.get('classifier_reuse') or {}
     expected = baseline.get('training_corpus_sha256')
@@ -470,6 +451,7 @@ def reusable_classifier(rt, sources):
     rt.validate_model(model)
     metadata = model['metadata']
     if (model['view'] == CLASSIFIER_VIEW and metadata.get('config') == CLASSIFIER_CONFIG
+            and metadata.get('family_weights') == rt.family_training.WEIGHTS
             and metadata.get('training_reports') == len(sources)):
         return model
     return None

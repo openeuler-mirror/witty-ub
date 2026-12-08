@@ -23,13 +23,17 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 | `cosine_bank.json.gz` | 537 份内置报告的全特征观测，按来源身份和报告证据指纹检索。其中 486 个来源有 K4 参考标签，共 526 个候选案例 |
 | `manifest.json` | 文件校验、特征版本、训练来源与用途说明 |
 
-运行时使用随部署分发的资产和 Python 标准库。内置模型 `all-context-v2-full-537-20261124` 使用 `/root/loo/reports_1124` 和 CSV 真值做一次全量拟合。v1 的 82.50% 故障域准确率和 76.54% 故障组件准确率来自每折独立重训的 LOO。全量权重的独立测试分数留空。
+运行时使用随部署分发的资产和 Python 标准库。内置模型 `all-context-v2-full-537-family-weighted-v1` 使用 `/root/loo/reports_1124` 和 CSV 真值做一次全量拟合。v1 的 82.50% 故障域准确率和 76.54% 故障组件准确率来自每折独立重训的 LOO。全量权重的独立测试分数留空。
 普通诊断不会训练或更新权重；后台重训与诊断请求分开执行。报告中记录 `model_id` 和真实采用的路径。
 
 ## 特征和退化条件
 
 `mined_log_features_v2.scan` 从真实 I/W/E 消息列提取角色/组件/阶段上下文。
 内置模型和后台重训模型将基础观测、统一单位数值、阶段、对比、时间、上下文、模板与序列合并为 `all_context_v2`。模型输入来自报告结构化证据和日志消息列。已发布的旧版 `numeric_units` 模型仍可按其词表推理，直到新版本发布。
+训练先按 MaxAbs 缩放，再对特征族使用 `all_context=0.5`、`templates=1`、`sequences=0.5`，其余族取 1。部署系数已包含缩放和族权重。
+
+加权模型首选 Worker、次选硬件时，默认流程检查原始日志。若发现明确的对端连接错误，且同集群的目标 IP 在随后的 0 至 5 秒内有不同有效 trace 的成功 access 记录，组件改判为硬件。多故障报告分别用各故障引用的 trace 限定错误侧。报告决策保留模型原始分数和 `classifier_label`，并写入 `override_method=peer_activity_5s` 与证据里的集群、地址、trace 和时间差。该规则用于探索性标签选择，命中仍可能来自 Worker 故障。
+
 保持 v6 同版单位规则：显式 ns/us/ms/s 等单位会转换，裸字段仅推断 us/ms 后缀；
 其他未识别单位的裸值保留为 `value`，不假定为微秒。扩展单位规则须升级提取器并重建部署资源。
 
@@ -129,7 +133,7 @@ python3 scripts/match_baseline.py --query /tmp/query.json \
 来自随包冻结报告，指纹绑定内置权重的哈希。在发布包的 `manifest.json` 中可通过
 `classifier_origin` 和 `classifier_model_id` 查看实际采用的权重。
 其余情况下，后台使用 `all_context_v2`、Logistic C=0.1、无类别重加权，从有效全量样本拟合。
-实际拟合时按当前训练配置生成权重；只有已确认案例或其检验记录发生变化，才需要更新已发布模型。
+已发布模型缺少当前特征族权重时，后台按当前配置发布一次新版本。之后按已确认案例及其检验记录的变化更新。
 报告生成前的预测与事后确认标签仅作追溯记录；自动训练不生成新的独立测试准确率。
 
 ### 数据不足的处理

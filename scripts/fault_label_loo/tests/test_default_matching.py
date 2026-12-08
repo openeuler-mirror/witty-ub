@@ -46,6 +46,57 @@ def fixtures():
 
 
 class DefaultPolicyTests(unittest.TestCase):
+    def test_peer_success_requires_target_cluster_distinct_trace_and_time_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            def row(time, ip, trace, cluster, message):
+                return f'2026-12-01 00:00:{time}|I|worker|{ip}|pid|{trace}|{cluster}|{message}\n'
+            failure = row('10', '10.0.0.1', 'failed', 'cluster', 'Not connected to 10.0.0.2:42')
+            (path/'worker.log').write_text(failure)
+            invalid = [
+                ('15.001', '10.0.0.2', 'ok', 'cluster', '0'),
+                ('09', '10.0.0.2', 'ok', 'cluster', '0'),
+                ('12', '10.0.0.1', 'ok', 'cluster', '0'),
+                ('12', '10.0.0.2', 'failed', 'cluster', '0'),
+                ('12', '10.0.0.2', '-', 'cluster', '0'),
+                ('12', '10.0.0.2', 'ok', 'other', '0'),
+                ('12', '10.0.0.2', 'ok', 'cluster', '1'),
+            ]
+            (path/'access.log').write_text(''.join(row(*r) for r in invalid))
+            groups = [['failed'], ['ok'], []]
+            self.assertEqual(engine.peer_activity.scan(path, groups), (None, [None]*3))
+            with gzip.open(path/'access.log.gz', 'wt') as out:
+                out.write(row('15', '10.0.0.2', 'ok', 'cluster', '0'))
+            report, faults = engine.peer_activity.scan(path, groups)
+            self.assertEqual(report['delay_ms'], 5000)
+            self.assertEqual(report['success_trace_id'], 'ok')
+            self.assertEqual(faults, [report, None, None])
+
+    def test_peer_override_uses_weighted_worker_hardware_order_only(self):
+        q, s, r, c, model, bank = fixtures()
+        model['view'] = 'all_context_v2'
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        model['coefficients'][model['classes'].index('Worker故障')] = [4.]
+        def decision():
+            return engine.match(q, None, s, r, c, model=model, references=bank)['decision']
+        original = decision()
+        self.assertEqual(original['label'], 'Worker故障')
+        c['peer_activity'] = dict(cluster='c', src='10.0.0.1', dst='10.0.0.2',
+                                  error_trace_id='failed', success_trace_id='ok', delay_ms=100)
+        with patch.dict(c, peer_activity={'delay_ms': 1}):
+            self.assertEqual(decision()['label'], 'Worker故障')
+        changed = decision()
+        self.assertEqual((changed['classifier_label'], changed['label']), ('Worker故障', '硬件故障'))
+        self.assertEqual(changed['override_method'], 'peer_activity_5s')
+        self.assertEqual(changed['scores'], original['scores'])
+        del model['metadata']['family_weights']
+        self.assertEqual(decision()['label'], 'Worker故障')
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        model['coefficients'][model['classes'].index('容器故障')] = [3.]
+        self.assertEqual(decision()['label'], 'Worker故障')
+        q['status_codes'] = ['3']
+        self.assertEqual(decision()['method'], 'misoperation_rule')
+
     def test_generated_report_uses_final_label_for_live_knowledge_cases(self):
         q, s, r, c, model, bank = fixtures()
         data = report_data()
@@ -162,7 +213,8 @@ class DefaultPolicyTests(unittest.TestCase):
         }}]}
         _, structured, _ = engine.fixed_matching.extract_report(data)
         bank = {"schema_version": cosine_matching.VERSION, "sources": [], "cases": []}
-        result = engine.match(q, cases, structured, r, references=bank)
+        # Exercise stage-based retrieval independently of the installed classifier's component.
+        result = engine.match(q, cases, structured, r, references=bank, allow_classifier=False)
         self.assertEqual([row["case_id"] for row in result["knowledge_candidates"]], ["stored-stage"])
 
     def test_misoperation_case_must_match_the_rule_label_pair(self):

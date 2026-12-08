@@ -16,6 +16,8 @@ import fixed_matching
 import mined_log_features_v2 as extraction
 import portable_classifier
 import model_registry
+import peer_activity
+import family_training
 
 POLICY='numeric-units-classifier-cosine-fallback-v1'
 ASSETS=Path(__file__).resolve().parents[1]/'assets/default_label_policy'
@@ -80,9 +82,15 @@ def report_observation_key(payload):
     return digest([identities(payload), fixed_matching.extract_report(payload)[:2]])
 
 
-def observe(payload,log_dir=None):
+_SCAN_LOG_DIR = object()
+
+
+def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR):
     profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
     context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
+    witness = peer_activity.scan(log_dir)[0] if peer_witness is _SCAN_LOG_DIR else peer_witness
+    if witness:
+        context['peer_activity'] = witness
     return profile,structured,raw,context
 
 
@@ -304,6 +312,12 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
                 reason = f'{reason_prefix}_features_unknown_to_model'
             else:
                 decision = _predict_classifier(model, features, known, scope)
+                ranked = sorted(decision['scores'], key=decision['scores'].get, reverse=True)
+                if (classifier_view == 'all_context_v2' and model['metadata'].get('family_weights') == family_training.WEIGHTS
+                        and ranked[:2] == ['Worker故障', '硬件故障']
+                        and peer_activity.valid_witness(context.get('peer_activity'))):
+                    decision.update(label='硬件故障', classifier_label='Worker故障',
+                                    override_method='peer_activity_5s', peer_activity=context['peer_activity'])
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:
