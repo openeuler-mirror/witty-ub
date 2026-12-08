@@ -3,17 +3,28 @@ import test from 'node:test'
 import { classifierTrainingNotice } from '../src/utils/classifierTraining.ts'
 
 const state = (status, extras = {}) => ({ status, message: status === 'training' || status === 'pending'
-  ? '故障分类器训练中，建议在训练完成后生成定界报告。' : '故障分类器训练完成，可以生成定界报告。',
+  ? '后台正在核对训练语料。可继续生成定界报告。' : '故障分类器训练完成，可以生成定界报告。',
   confirmed_case_count: 4, sample_count: 478, skipped_case_count: 0, model_version: 'v2',
   started_at: null, completed_at: null, pending_changes: false, error: null, ...extras })
 
-test('训练中及待训练状态醒目提示等待完成后生成定界报告', () => {
+test('核对和更新期间提示可以继续生成定界报告', () => {
   for (const status of ['training', 'pending']) {
     const notice = classifierTrainingNotice(state(status))
     assert.equal(notice.busy, true)
     assert.equal(notice.tone, 'warning')
-    assert.match(notice.detail, /建议在训练完成后生成定界报告/)
+    assert.match(notice.detail, /可继续生成定界报告/)
   }
+})
+
+test('预置报告导入与复用内置分类器有独立提示', () => {
+  const importing = classifierTrainingNotice(state('importing'))
+  assert.equal(importing.title, '正在导入预置报告')
+  assert.equal(importing.tone, 'muted')
+  assert.equal(importing.busy, false)
+
+  const reused = classifierTrainingNotice(state('ready', { classifier_origin: 'bundled' }))
+  assert.equal(reused.title, '已复用内置故障分类器')
+  assert.match(reused.detail, /已核对 478 个训练样本/)
 })
 
 test('完成状态展示样本数且不把跳过案例伪装为已训练', () => {

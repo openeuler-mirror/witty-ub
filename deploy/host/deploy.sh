@@ -956,7 +956,7 @@ clean_all() {
         case "$MODEL_DIR" in
             /*)
                 $MODEL_SUDO rm -f -- "$MODEL_DIR/active.json" "$MODEL_DIR/training.json"
-                $MODEL_SUDO rm -rf -- "$MODEL_DIR/versions" "$MODEL_DIR/samples" "$MODEL_DIR/jobs"
+                $MODEL_SUDO rm -rf -- "$MODEL_DIR/versions" "$MODEL_DIR/samples" "$MODEL_DIR/jobs" "$MODEL_DIR/seed"
                 ;;
             *) _warn "模型目录不是绝对路径，跳过清理: $MODEL_DIR" ;;
         esac

@@ -1,9 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2023-2025. All rights reserved.
-"""Deployment-shipped report archive: import once per archive version.
+"""Deployment-shipped report archive: seed each installation once.
 
-The image (or the source checkout) carries one immutable archive. The runtime
-copy is authoritative: a changed archive replaces it and is imported again,
-which is how a new image refreshes the built-in reports.
+The image (or the source checkout) carries one immutable archive. An ordinary
+upgrade keeps the installed reports and case decisions. A new database or an
+explicitly forced sync can load a different archive.
 
 ``report_id`` is content-addressed, so a corrected report arrives under a new
 id while its predecessor keeps working. Superseded ids recorded by the previous
@@ -25,10 +25,11 @@ from sqlalchemy import select, text
 
 from latency.common.local_time import local_now
 from latency.database.engine import PGManager
-from latency.database.models import DiagCaseLibrary, DiagnosticReportIndex
+from latency.database.models import DiagCaseLibrary, DiagnosticReportIndex, ReportImportBatch
 from latency.schemas.diag_case_library import ArchiveDiagCaseRequest
 from latency.services.diag_case_library import DiagCaseLibraryService
 from latency.services.diagnostic_report import report_root
+from latency.services.fault_classifier import CLASSIFIER_TRAINING_LOCK_KEY
 from latency.services.phenomenon_index import PhenomenonIndexService
 from latency.services.report_import import (
     STATUS_DUPLICATE,
@@ -52,6 +53,45 @@ REPORT_SUFFIXES = (".html", ".json", ".source.json", ".import.json")
 STATUS_COMPLETED = "completed"
 STATUS_PARTIAL = "partial"
 STATUS_BUSY = "busy"
+FINALIZED_BATCH_STATES = {STATUS_COMPLETED, STATUS_PARTIAL, "failed"}
+
+
+async def builtin_import_batches() -> set[str]:
+    """Installation evidence comes from the current database, not the report volume."""
+    async with PGManager.session() as session:
+        rows = await session.execute(
+            select(ReportImportBatch.status).distinct().where(
+                ReportImportBatch.source_name == DEFAULT_SOURCE_NAME,
+                ReportImportBatch.declared_verified.is_(True),
+                ReportImportBatch.build_cases.is_(True),
+            )
+        )
+        return set(rows.scalars().all())
+
+
+async def bootstrap_incomplete() -> bool:
+    if os.environ.get("WITTY_BUILTIN_REPORTS", "1") == "0":
+        return False
+    batches = await builtin_import_batches()
+    return "running" in batches and batches.isdisjoint(FINALIZED_BATCH_STATES)
+
+
+async def import_in_progress() -> bool:
+    """Read the existing batch lock without competing with the importer."""
+    async with PGManager.connection() as connection:
+        result = await connection.execute(
+            text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks
+                    WHERE locktype = 'advisory'
+                      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                      AND classid = 0 AND objid::bigint = :key AND objsubid = 1
+                      AND mode = 'ExclusiveLock' AND granted
+                )
+            """),
+            {"key": ARCHIVE_LOCK_KEY},
+        )
+        return bool(result.scalar())
 
 
 def archive_sha256(path: Path) -> str:
@@ -162,7 +202,7 @@ async def sync_builtin_reports(
     force: bool = False,
     supersede: bool = True,
 ) -> dict[str, Any]:
-    """Import the archive when its content changed; supersede previous ids.
+    """Seed an empty installation or explicitly replace its built-in archive.
 
     Per-file failures keep the archive's hash in the state file: the material is
     deterministic, so retrying on every start would stay red until the archive is
@@ -178,24 +218,24 @@ async def sync_builtin_reports(
     ]
     if (
         not force
-        and state.get("archive_sha256") == digest
         and state.get("status") in {STATUS_COMPLETED, STATUS_PARTIAL}
+        and (recorded or state.get("archive_sha256") == digest)
     ):
-        # 状态文件与报告卷可能比数据库活得久（重建数据库、换库、只删 pg 卷），
-        # 只比哈希会把空库当成"已导入"，所以先确认记录的每篇报告仍在库里。
+        # Index rows alone can be rebuilt from the report volume after a database reset.
         missing = await _missing_report_rows(recorded)
-        if not missing:
+        finalized = (await builtin_import_batches()).intersection(FINALIZED_BATCH_STATES)
+        if finalized:
             return {
                 "status": "skipped",
-                "reason": "already_imported",
-                "archive_sha256": digest,
-                "report_count": len(recorded),
+                "reason": "already_imported" if state.get("archive_sha256") == digest
+                else "existing_installation",
+                "archive_sha256": state.get("archive_sha256"),
+                "report_count": len(recorded) - len(missing),
             }
         logger.warning(
-            "Built-in report state matches the archive but %d report(s) are missing "
-            "from the database; importing again",
-            len(missing),
+            "Existing built-in report state has no finalized batch in this database; importing again",
         )
+        state = {}
 
     result = await import_reports(
         archive,
@@ -268,7 +308,7 @@ async def sync_builtin_reports_locked(
     force: bool = False,
     supersede: bool = True,
 ) -> dict[str, Any]:
-    """Serialize the sync across replicas sharing one database."""
+    """Serialize the sync across replicas and train only on completed batches."""
     async with PGManager.connection() as connection:
         acquired = (
             await connection.execute(
@@ -278,6 +318,12 @@ async def sync_builtin_reports_locked(
         ).scalar()
         if not acquired:
             return {"status": STATUS_BUSY, "reason": "another_instance_importing"}
+        # Each imported report commits independently on other connections.
+        # The trainer skips its poll while this transaction holds the batch lock.
+        await connection.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": CLASSIFIER_TRAINING_LOCK_KEY},
+        )
         return await sync_builtin_reports(
             archive, state_path, operator, force=force, supersede=supersede
         )

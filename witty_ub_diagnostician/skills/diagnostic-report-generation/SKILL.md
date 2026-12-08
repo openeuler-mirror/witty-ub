@@ -24,9 +24,8 @@ Agent 准备观测与诊断数据，按现场证据在分类字典中选择草�
 在该组件下依次使用适用的草稿类型、匹配历史案例的类型及 Agent 补填的字典兜底类型。
 报告级及逐故障策略、模型 ID、观测哈希、退化原因写入 `label_matching`。
 单故障采用报告级预测。多故障保留总体预测，每条故障用自身结构化观测和引用的 trace 日志运行分类器，仅在该故障无法分类时采用余弦 K4。
-`--log-dir` 提供现场原始日志。默认用已发布或内置的带标签参考库辅助判定。
-配置 `WITTY_API_BASE` 时自动跨库读取已确认案例用于报告展示。`--api-base` 显式指定时，标签退化投票使用库中已完成验证的案例。
-`--cases` 提供离线候选信封，只有标记 `status: confirmed` 的案例可进入报告。
+`--log-dir` 提供现场原始日志。在线生成时，案例来源统一使用 `--api-base`，省略 `--cases`。生成器跨库读取已确认案例供报告引用，K4 使用其中已验证闭环的案例。
+省略地址时生成器读取 `WITTY_API_BASE`。离线复现可以用 `--cases` 指定固定候选，未配置地址和候选时使用发布或内置参考库。
 分类字段不进入查询特征。生成器按每条故障记录最终分类的来源。
 
 已有报告用于匹配时，按[观测导出](references/EVIDENCE_EXPORT.md)生成基线、
@@ -74,7 +73,7 @@ python3 render_report.py --spec statistics   # 单板块字段清单（可换任
 ```bash
 cd witty_ub_diagnostician/skills/diagnostic-report-generation/scripts
 python3 generate_report.py /tmp/report_data.json /tmp/report_labelled.json --labels-only \
-  --cases /path/cases.json --log-dir /path/raw_logs
+  --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}" --log-dir /path/raw_logs
 python3 render_report.py /tmp/report_labelled.json --validate-only
 ```
 

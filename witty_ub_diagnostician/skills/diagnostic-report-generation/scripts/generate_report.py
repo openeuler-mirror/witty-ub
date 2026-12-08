@@ -288,6 +288,7 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
     """Classify each fault from its own observations, with a report-wide audit record."""
     if cases is not None:
         cases = [match_cases.case_for_matching(case) for case in cases]
+    api_base = api_base or os.environ.get('WITTY_API_BASE')
     model=classifier_model
     if isinstance(model,(str,Path)):model=default_matching.load_file(str(model))
     if model is not None and model.get('view') not in default_matching.CLASSIFIER_METHODS:
@@ -302,17 +303,9 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
     profile,structured,raw,context=default_matching.observe(observed_payload,log_dir)
     hashes=_write_evidence(directory,'report',profile,structured,raw,context)
     knowledge_cases = cases
-    configured_api = api_base or os.environ.get('WITTY_API_BASE')
-    if knowledge_cases is None and configured_api:
-        try:
-            knowledge_cases = match_cases.fetch_report_cases(configured_api)
-        except ValueError as error:
-            if api_base:
-                raise
-            print(error, file=sys.stderr)
-    # Explicit API sourcing continues to use verified library cases for the label vote.
     decision_cases = cases
     if cases is None and api_base:
+        knowledge_cases = match_cases.fetch_report_cases(api_base)
         decision_cases = [case for case in knowledge_cases or []
                           if case.get('status') == 'confirmed' and case.get('verification_closed')]
     query_identities = default_matching.identities(payload)
@@ -355,7 +348,7 @@ def main(argv=None):
     parser.add_argument('out', type=Path, nargs='?', help='输出 HTML；默认沿用报告 skill 的持久化目录')
     parser.add_argument('--cases', type=Path, help='已准备案例信封；不提供时检索已确认案例库')
     parser.add_argument('--log-dir', type=Path, help='本次现场原始日志；缺失时明确记录未知观测')
-    parser.add_argument('--api-base', help='HTTP 案例库地址')
+    parser.add_argument('--api-base', help='在线案例库地址，默认读取 WITTY_API_BASE')
     parser.add_argument('--classifier-model',type=Path,help='覆盖默认分类器权重；退化路径为全特征余弦 K4')
     parser.add_argument('--allow-incomplete', action='store_true')
     parser.add_argument('--labels-only', action='store_true', help='只生成已应用固定标签的 JSON，不渲染 HTML')

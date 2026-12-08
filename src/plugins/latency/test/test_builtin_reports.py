@@ -2,6 +2,7 @@
 """Built-in archive sync: hash gating, per-file failures and supersede."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,9 +52,13 @@ def env(tmp_path, monkeypatch):
     async def all_present(_report_ids):
         return []
 
+    async def finalized_batch():
+        return {STATUS_COMPLETED}
+
     monkeypatch.setattr(module, "import_reports", fake_import)
     monkeypatch.setattr(module, "report_root", lambda: tmp_path)
     monkeypatch.setattr(module, "_missing_report_rows", all_present)
+    monkeypatch.setattr(module, "builtin_import_batches", finalized_batch)
     return SimpleNamespace(
         archive=archive, state_path=state_path, calls=calls, tmp_path=tmp_path
     )
@@ -111,7 +116,14 @@ async def test_replaced_archive_reimports_and_supersedes_missing_report(env, mon
     env.state_path.write_text(json.dumps(state), encoding="utf-8")
 
     env.archive.write_bytes(b"archive-v2")
-    result = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    upgraded = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert upgraded["status"] == "skipped"
+    assert upgraded["reason"] == "existing_installation"
+    assert read_state(env.state_path)["report_ids"] == [OLD_ID]
+    assert len(env.calls) == 1
+    assert archived == deleted == []
+
+    result = await sync_builtin_reports(env.archive, env.state_path, "importer", force=True)
 
     assert result["status"] == STATUS_COMPLETED
     assert len(env.calls) == 2
@@ -184,6 +196,44 @@ async def test_busy_when_another_instance_holds_the_lock(env, monkeypatch):
     assert env.calls == []
 
 
+async def test_batch_holds_classifier_lock_through_import_and_supersede(env, monkeypatch):
+    held = set()
+
+    class FakeConnection:
+        async def execute(self, statement, params):
+            held.add((str(statement), params["key"]))
+            return SimpleNamespace(scalar=lambda: True)
+
+    @asynccontextmanager
+    async def connection():
+        try:
+            yield FakeConnection()
+        finally:
+            held.clear()
+
+    import_reports = module.import_reports
+    training_lock = (
+        "SELECT pg_advisory_xact_lock(:key)", module.CLASSIFIER_TRAINING_LOCK_KEY,
+    )
+
+    async def check_import(*args):
+        assert training_lock in held
+        return await import_reports(*args)
+
+    async def check_supersede(report_id, operator):
+        assert training_lock in held
+        return {"report_id": report_id}
+
+    monkeypatch.setattr(module.PGManager, "connection", connection)
+    monkeypatch.setattr(module, "import_reports", check_import)
+    monkeypatch.setattr(module, "supersede_report", check_supersede)
+    module._write_state(env.state_path, {"version": module.STATE_VERSION, "report_ids": [OLD_ID]})
+    result = await sync_builtin_reports_locked(env.archive, env.state_path, "importer")
+    assert result["status"] == STATUS_COMPLETED
+    assert result["superseded"] == [{"report_id": OLD_ID}]
+    assert not held
+
+
 async def test_skip_is_rejected_when_the_database_lost_the_imported_reports(
     env, monkeypatch
 ):
@@ -194,8 +244,33 @@ async def test_skip_is_rejected_when_the_database_lost_the_imported_reports(
     async def lost(_report_ids):
         return [NEW_ID]
 
+    async def no_batches():
+        return set()
+
     monkeypatch.setattr(module, "_missing_report_rows", lost)
+    monkeypatch.setattr(module, "builtin_import_batches", no_batches)
     second = await sync_builtin_reports(env.archive, env.state_path, "importer")
 
     assert second["status"] == STATUS_COMPLETED
     assert len(env.calls) == 2
+
+
+async def test_import_resumes_when_only_index_rows_survived_database_reset(env, monkeypatch):
+    module._write_state(env.state_path, {
+        "version": module.STATE_VERSION, "archive_sha256": archive_sha256(env.archive),
+        "status": STATUS_PARTIAL, "report_ids": [OLD_ID, NEW_ID],
+    })
+
+    async def rebuilt_index(_report_ids):
+        return [OLD_ID]
+
+    async def interrupted():
+        return {"running"}
+
+    monkeypatch.setattr(module, "_missing_report_rows", rebuilt_index)
+    monkeypatch.setattr(module, "builtin_import_batches", interrupted)
+    assert await module.bootstrap_incomplete()
+    result = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert result["status"] == STATUS_COMPLETED
+    assert result["superseded"] == []
+    assert env.calls == [env.archive]
