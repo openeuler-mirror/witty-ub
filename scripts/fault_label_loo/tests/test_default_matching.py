@@ -68,9 +68,43 @@ class DefaultPolicyTests(unittest.TestCase):
             with gzip.open(path/'access.log.gz', 'wt') as out:
                 out.write(row('15', '10.0.0.2', 'ok', 'cluster', '0'))
             report, faults = engine.peer_activity.scan(path, groups)
+            self.assertTrue(engine.peer_activity.valid_witness(report))
+            self.assertEqual(report['support'], 'hard_rpc')
             self.assertEqual(report['delay_ms'], 5000)
             self.assertEqual(report['success_trace_id'], 'ok')
             self.assertEqual(faults, [report, None, None])
+
+    def test_reconnect_needs_a_second_target_and_trace_from_same_worker_in_scope(self):
+        def row(time, host, pid, trace, cluster, message):
+            return f'2026-12-01T00:00:{time}|W|worker|{host}|{pid}|{trace}|{cluster}|{message}\n'
+
+        def reconnect(time='15', host='10.0.0.1', pid='41:99', trace='second', cluster='c', dst='10.0.0.3'):
+            return row(time, host, pid, trace, cluster,
+                       f'TryReconnectRemoteWorker triggered, remoteAddress={dst}:42')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/'access.log').write_text(row('11', '10.0.0.2', '7:8', 'ok', 'c', '0'))
+            groups = [['first'], ['second'], ['first', 'second']]
+            def scan(second, first_pid='41:1'):
+                first = reconnect(time='10', trace='first', dst='10.0.0.2', pid=first_pid)
+                (path/'worker.log').write_text(first + second)
+                return engine.peer_activity.scan(path, groups)
+
+            for invalid in ('', reconnect(time='15.001'), reconnect(time='04.999'),
+                            reconnect(dst='10.0.0.2'), reconnect(trace='first'),
+                            reconnect(cluster='other'), reconnect(host='10.0.0.4'), reconnect(pid='42:1')):
+                with self.subTest(second=invalid):
+                    self.assertEqual(scan(invalid), (None, [None]*3))
+            self.assertEqual(scan(reconnect(pid='-'), first_pid='-'), (None, [None]*3))
+            for time, offset in [('05', -5000), ('15', 5000)]:
+                report, faults = scan(reconnect(time=time))
+                self.assertEqual(faults, [None, None, report])
+                self.assertTrue(engine.peer_activity.valid_witness(report))
+                self.assertEqual(report['support'], 'two_reconnect_targets')
+                self.assertEqual((report['src_pid'], report['second_dst'], report['second_error_trace_id'],
+                                  report['reconnect_offset_ms']), ('41', '10.0.0.3', 'second', offset))
+                self.assertFalse(engine.peer_activity.valid_witness({**report, 'second_dst': report['dst']}))
 
     def test_peer_override_uses_weighted_worker_hardware_order_only(self):
         q, s, r, c, model, bank = fixtures()
@@ -83,6 +117,8 @@ class DefaultPolicyTests(unittest.TestCase):
         self.assertEqual(original['label'], 'Worker故障')
         c['peer_activity'] = dict(cluster='c', src='10.0.0.1', dst='10.0.0.2',
                                   error_trace_id='failed', success_trace_id='ok', delay_ms=100)
+        self.assertEqual(decision()['label'], 'Worker故障')  # Old sidecar lacks the error kind.
+        c['peer_activity'].update(support='hard_rpc', rpc_error='RPC peer dead')
         with patch.dict(c, peer_activity={'delay_ms': 1}):
             self.assertEqual(decision()['label'], 'Worker故障')
         changed = decision()
