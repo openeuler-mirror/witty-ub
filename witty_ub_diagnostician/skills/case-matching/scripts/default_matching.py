@@ -312,12 +312,13 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
                 reason = f'{reason_prefix}_features_unknown_to_model'
             else:
                 decision = _predict_classifier(model, features, known, scope)
-                ranked = sorted(decision['scores'], key=decision['scores'].get, reverse=True)
-                if (classifier_view == 'all_context_v2' and model['metadata'].get('family_weights') == family_training.WEIGHTS
-                        and ranked[:2] == ['Worker故障', '硬件故障']
-                        and peer_activity.valid_witness(context.get('peer_activity'))):
-                    decision.update(label='硬件故障', classifier_label='Worker故障',
-                                    override_method='peer_activity_5s', peer_activity=context['peer_activity'])
+                if classifier_view == 'all_context_v2' and model['metadata'].get('family_weights') == family_training.WEIGHTS:
+                    ranked = sorted(decision['scores'], key=decision['scores'].get, reverse=True)
+                    override = peer_activity.select_override(ranked, context.get('peer_activity'))
+                    if override:
+                        method, witness = override
+                        decision.update(label='硬件故障', classifier_label='Worker故障',
+                                        override_method=method, peer_activity=witness)
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:

@@ -1,4 +1,4 @@
-"""Correlate explicit peer errors with successful Worker requests on another trace."""
+"""Correlate peer errors with independent activity or successful retries at both targets."""
 from bisect import bisect_left
 from collections import defaultdict
 from datetime import datetime
@@ -8,6 +8,8 @@ import re
 
 IP = r'((?:\d{1,3}\.){3}\d{1,3})'
 EDGE = re.compile(r'\[' + IP + r':\d+\]-[^|\[\]]{1,90}->\[' + IP + r':\d+\]')
+REMOTE_ADDRESS = re.compile(r'remoteAddress=' + IP + r':\d+', re.I)
+OBJECT_LIST = re.compile(r'\bObject_key:\s*\[([^\]]+)\]')
 PEER = re.compile(r'(?:remoteAddress=|Not connected to )' + IP + r':\d+', re.I)
 HARD_ERROR = re.compile(r'RPC peer dead|Host is down|Not connected to |Connection refused|connection reset by peer', re.I)
 ERROR = re.compile(HARD_ERROR.pattern + r'|TryReconnectRemoteWorker triggered', re.I)
@@ -37,6 +39,41 @@ def valid_witness(value):
             and peer not in (value['src'], value['dst'])
             and isinstance(trace, str) and trace.strip() not in ('', '-', value['error_trace_id'])
             and type(offset) in (int, float) and abs(offset) <= WINDOW_SECONDS * 1000)
+
+
+def _valid_retry_target(target):
+    if not isinstance(target, dict):
+        return False
+    dst, trace, objects = (target.get(k) for k in ('dst', 'trace_id', 'object_keys'))
+    delay, size = target.get('retry_delay_ms'), target.get('returned_bytes')
+    return (isinstance(dst, str) and re.fullmatch(IP, dst) is not None
+            and isinstance(trace, str) and trace.strip() not in ('', '-')
+            and isinstance(objects, str) and bool(objects.strip())
+            and type(delay) in (int, float) and 0 <= delay <= WINDOW_SECONDS * 1000
+            and type(size) is int and size > 0)
+
+
+def select_override(ranked, evidence):
+    if ranked[:1] != ['Worker故障'] or not isinstance(evidence, dict):
+        return None
+    if ranked[1:2] == ['硬件故障'] and valid_witness(evidence):
+        return 'peer_activity_5s', {k: v for k, v in evidence.items() if k != 'retry_pair'}
+    pair = evidence.get('retry_pair')
+    if ('硬件故障' not in ranked[1:3] or not isinstance(pair, dict)
+            or pair.get('support') != 'two_target_retry_recovery'):
+        return None
+    targets = pair.get('targets')
+    if not isinstance(targets, list) or len(targets) != 2 or not all(map(_valid_retry_target, targets)):
+        return None
+    src, cluster, pid = (pair.get(k) for k in ('src', 'cluster', 'src_pid'))
+    gap = pair.get('reconnect_gap_ms')
+    a, b = targets
+    if (isinstance(src, str) and re.fullmatch(IP, src) and len({src, a['dst'], b['dst']}) == 3
+            and a['trace_id'] != b['trace_id'] and isinstance(cluster, str) and cluster.strip() not in ('', '-')
+            and isinstance(pid, str) and pid.isdecimal()
+            and type(gap) in (int, float) and 0 <= gap <= WINDOW_SECONDS * 1000):
+        return 'two_target_retry_recovery', pair
+    return None
 
 
 def fault_trace_ids(fault):
@@ -84,6 +121,39 @@ def _witness(errors, successes):
     return None
 
 
+def _recovered_reads(reads):
+    recovered = {}
+    for (cluster, dst, trace, objects), events in reads.items():
+        failed = None
+        for time, code, size in sorted(events, key=lambda event: (event[0], event[1] == '0')):
+            if code == '1006':
+                failed = time
+            elif failed is not None and time - failed <= WINDOW_SECONDS:
+                recovered.setdefault((cluster, dst, trace), dict(
+                    dst=dst, trace_id=trace, object_keys=objects, returned_bytes=size,
+                    retry_delay_ms=round((time - failed) * 1000, 3)))
+                break
+    return recovered
+
+
+def _scope_evidence(errors, successes, retries, recovered, traces=None):
+    evidence = _witness(errors if traces is None else [e for e in errors if e[4] in traces], successes)
+    for (cluster, src, pid), events in retries.items():
+        eligible = [(time, dst, trace) for time, dst, trace in sorted(events)
+                    if (traces is None or trace in traces) and (cluster, dst, trace) in recovered]
+        for i, (time, dst, trace) in enumerate(eligible):
+            for j in range(i + 1, len(eligible)):
+                at, other_dst, other_trace = eligible[j]
+                if at - time > WINDOW_SECONDS:
+                    break
+                if dst != other_dst and trace != other_trace:
+                    pair = dict(support='two_target_retry_recovery', cluster=cluster, src=src, src_pid=pid,
+                                reconnect_gap_ms=round((at - time) * 1000, 3),
+                                targets=[recovered[cluster, dst, trace], recovered[cluster, other_dst, other_trace]])
+                    return dict(evidence or {}, retry_pair=pair)
+    return evidence
+
+
 def scan(directory, trace_groups=()):
     """Both reconnect errors must belong to the fault. The access success can be on another trace."""
     trace_groups = [set(traces) for traces in trace_groups]
@@ -91,6 +161,8 @@ def scan(directory, trace_groups=()):
         return None, [None] * len(trace_groups)
     successes = defaultdict(list)
     errors = set()
+    retries = defaultdict(set)
+    reads = defaultdict(list)
     for file in sorted(Path(directory).rglob('*')):
         if not file.name.endswith(('.log', '.log.gz')) or not file.is_file():
             continue
@@ -102,9 +174,13 @@ def scan(directory, trace_groups=()):
                 if len(fields) != 8:
                     continue
                 message = fields[7]
-                ok = access and message.partition('|')[0].strip() == '0'
+                columns = message.split('|', 5) if access else []
+                code = columns[0].strip() if columns else None
+                ok = code == '0'
+                mget = (code in ('1006', '0') and len(columns) >= 5
+                        and columns[1].strip() == 'DS_POSIX_REMOTE_MGET')
                 failure = ERROR.search(message)
-                if not (ok or failure):
+                if not (ok or mget or failure):
                     continue
                 cluster, trace, local = (fields[i].strip() for i in (6, 5, 3))
                 if cluster in ('', '-') or trace in ('', '-'):
@@ -115,7 +191,20 @@ def scan(directory, trace_groups=()):
                     continue
                 if ok:
                     successes[cluster, local].append((time, trace))
+                if mget:
+                    objects = OBJECT_LIST.search(columns[4])
+                    try:
+                        size = int(columns[3]) if ok else 0
+                    except ValueError:
+                        size = 0
+                    if objects and objects[1].strip() and (code == '1006' or size > 0):
+                        reads[cluster, local, trace, objects[1]].append((time, code, size))
                 if failure:
+                    pid = fields[4].partition(':')[0].strip()
+                    if 'tryreconnectremoteworker triggered' in message.lower() and pid.isdecimal():
+                        peer = REMOTE_ADDRESS.search(message)
+                        if peer and peer[1] != local and re.fullmatch(IP, local):
+                            retries[cluster, local, pid].add((time, peer[1], trace))
                     edge = EDGE.search(message)
                     if edge:
                         src, dst = edge.groups()
@@ -127,7 +216,6 @@ def scan(directory, trace_groups=()):
                     if src == dst or not re.fullmatch(IP, src):
                         continue
                     hard = HARD_ERROR.search(message)
-                    pid = fields[4].partition(':')[0].strip()
                     if not hard and (local != src or not pid.isdecimal()):
                         continue
                     errors.add((time, cluster, src, dst, trace, pid, hard.group() if hard else ''))
@@ -135,5 +223,6 @@ def scan(directory, trace_groups=()):
     for values in successes.values():
         values.sort()
     ordered = sorted(errors)
-    return _witness(ordered, successes), [
-        _witness([event for event in ordered if event[4] in traces], successes) for traces in trace_groups]
+    recovered = _recovered_reads(reads)
+    return _scope_evidence(ordered, successes, retries, recovered), [
+        _scope_evidence(ordered, successes, retries, recovered, traces) for traces in trace_groups]

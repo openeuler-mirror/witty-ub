@@ -106,6 +106,38 @@ class DefaultPolicyTests(unittest.TestCase):
                                   report['reconnect_offset_ms']), ('41', '10.0.0.3', 'second', offset))
                 self.assertFalse(engine.peer_activity.valid_witness({**report, 'second_dst': report['dst']}))
 
+    def test_retry_pair_requires_matching_remote_reads_at_both_targets(self):
+        def row(second, host, trace, msg):
+            return f'2026-12-01T00:00:{second}|I|worker|10.0.0.{host}|42:9|{trace}|cluster|{msg}\n'
+        def read(second, host, trace, key='k', code='0', size=8):
+            return row(second, host, trace, f'{code}|DS_POSIX_REMOTE_MGET|100|{size}|{{Object_key:[{key}]}}|')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/'worker.log').write_text(
+                row('10', 1, 'a', 'TryReconnectRemoteWorker triggered remoteAddress=10.0.0.2:42') +
+                row('15', 1, 'b', 'TryReconnectRemoteWorker triggered remoteAddress=10.0.0.3:42'))
+            prefix = read('20', 2, 'a', code='1006', size=0) + read('25', 2, 'a') + read('04', 3, 'b', code='1006')
+            def scan(last):
+                (path/'access.log').write_text(prefix + last)
+                return engine.peer_activity.scan(path, [['a'], ['b'], ['a','b']])
+            ranking = ['Worker故障', 'OS故障', '硬件故障']
+            for last in ['', read('02', 3, 'b'), read('09.001', 3, 'b'), read('09', 3, 'b', size=0),
+                         read('09', 3, 'b', key='other'), read('09', 3, 'x'), read('09', 4, 'b')]:
+                with self.subTest(last=last):
+                    self.assertIsNone(engine.peer_activity.select_override(ranking, scan(last)[0]))
+            report, faults = scan(read('09', 3, 'b'))
+            self.assertIsNone(faults[0])
+            self.assertIsNone(faults[1])
+            self.assertEqual(report, faults[2])
+            method, proof = engine.peer_activity.select_override(ranking, report)
+            self.assertEqual(method, 'two_target_retry_recovery')
+            self.assertEqual([t['retry_delay_ms'] for t in proof['targets']], [5000, 5000])
+            self.assertIsNone(engine.peer_activity.select_override(['Worker故障','OS故障','容器故障','硬件故障'], report))
+            self.assertIsNone(engine.peer_activity.select_override(['OS故障','Worker故障','硬件故障'], report))
+            proof['targets'][0]['returned_bytes'] = 0
+            self.assertIsNone(engine.peer_activity.select_override(ranking, report))
+
     def test_peer_override_uses_weighted_worker_hardware_order_only(self):
         q, s, r, c, model, bank = fixtures()
         model['view'] = 'all_context_v2'

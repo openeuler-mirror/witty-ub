@@ -34,6 +34,8 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 
 加权模型首选 Worker、次选硬件时，默认流程检查原始日志。明确的 RPC 错误（例如 `RPC peer dead` 或 `Host is down`）可以作为错误侧证据。仅出现 `TryReconnectRemoteWorker triggered` 时，同集群、同源 IP、同一 PID 的 Worker 须在 5 秒内用不同 trace 向两个不同对端发起重连。两条路径均要求首个被选中的目标 IP 在该错误发生后 0 至 5 秒内有另一条 trace 的成功 access 记录，才改判硬件。多故障报告要求错误侧的所有佐证 trace 都属于对应故障。报告保留原始模型分数和 `classifier_label`，以 `override_method=peer_activity_5s` 记录改判。`peer_activity.support` 区分 `hard_rpc` 与 `two_reconnect_targets`，后者同时记录源 PID、第二个目标和 trace，以及相对第一条重连的时间差。旧观测旁车缺少错误类型和佐证时，重新从原始日志提取即可使用当前规则。该规则用于探索性标签选择，命中仍可能来自 Worker 故障。
 
+加权模型首选 Worker、硬件排第二或第三时，还检查两个不同目标的重试记录。同一集群、源 IP 和 PID 的 Worker 在 5 秒内用不同 trace 发起两次对端重连。每个目标的 access 日志都须在对应 trace、同一对象列表的 `DS_POSIX_REMOTE_MGET` 上先记录 `1006`，随后 5 秒内返回 `0` 且字节数大于零。源端配对与各目标的重试耗时分别按本机时间计算。满足条件时记录 `override_method=two_target_retry_recovery`，并存下两个目标、trace、对象与返回字节数。原先的对端活动规则同时命中时，优先沿用其决策记录。
+
 保持 v6 同版单位规则：显式 ns/us/ms/s 等单位会转换，裸字段仅推断 us/ms 后缀；
 其他未识别单位的裸值保留为 `value`，不假定为微秒。扩展单位规则须升级提取器并重建部署资源。
 
