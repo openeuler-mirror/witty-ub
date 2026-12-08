@@ -16,6 +16,9 @@ import fixed_matching
 import mined_log_features_v2 as extraction
 import portable_classifier
 import model_registry
+import peer_activity
+import software_evidence
+import family_training
 
 POLICY='numeric-units-classifier-cosine-fallback-v1'
 ASSETS=Path(__file__).resolve().parents[1]/'assets/default_label_policy'
@@ -80,9 +83,19 @@ def report_observation_key(payload):
     return digest([identities(payload), fixed_matching.extract_report(payload)[:2]])
 
 
-def observe(payload,log_dir=None):
+_SCAN_LOG_DIR = object()
+
+
+def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR):
     profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
     context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
+    witness = peer_activity.scan(log_dir)[0] if peer_witness is _SCAN_LOG_DIR else peer_witness
+    if witness:
+        context['peer_activity'] = witness
+    if software_witness is _SCAN_LOG_DIR:
+        software_witness, = software_evidence.scan(log_dir, [software_evidence.report_anchors(payload)])
+    if software_witness:
+        context['software_evidence'] = software_witness
     return profile,structured,raw,context
 
 
@@ -304,6 +317,13 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
                 reason = f'{reason_prefix}_features_unknown_to_model'
             else:
                 decision = _predict_classifier(model, features, known, scope)
+                if classifier_view == 'all_context_v2' and model['metadata'].get('family_weights') == family_training.WEIGHTS:
+                    ranked = sorted(decision['scores'], key=decision['scores'].get, reverse=True)
+                    override = peer_activity.select_override(ranked, context.get('peer_activity'))
+                    if override:
+                        method, witness = override
+                        decision.update(label='硬件故障', classifier_label='Worker故障',
+                                        override_method=method, peer_activity=witness)
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:
@@ -311,7 +331,19 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     if mami_hit and mami_weight:
         decision=dict(retrieval);decision.update(method='mami_fused_cosine_k4',mami_applied=True,
                                                   mami_weight=mami_weight,fallback_reason='mami_fusion')
+    elif decision.get('override_method') == 'two_target_retry_recovery' and retrieval['label'] == 'OS故障':
+        template_rows, _ = cosine_matching.rank(
+            all_features, references, cases, excluded, query_identities, key_prefixes=('mined2:templates:',),
+        )
+        template_vote = cosine_matching.decide(template_rows)
+        decision['template_k4'] = {key: template_vote[key] for key in
+                                   ('label', 'vote_method', 'distribution', 'supporting_case_ids')}
+        if template_vote['label'] == 'OS故障':
+            decision.update(label='OS故障', override_method='two_target_retry_os_consensus')
     used_classifier = decision['method'] in CLASSIFIER_METHODS.values()
+    if (decision['method'] == CLASSIFIER_METHODS['all_context_v2']
+            and model['metadata'].get('family_weights') == family_training.WEIGHTS):
+        software_evidence.apply(decision, context.get('software_evidence') or {})
     decision.update(policy=POLICY,fallback_used=not used_classifier)
     disagreement=bool(used_classifier and retrieval['label'] and
                       decision['label']!=retrieval['label'])

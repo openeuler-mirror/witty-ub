@@ -7,7 +7,7 @@
   "files": {
     "numeric_classifier": {
       "path": "numeric_classifier.json.gz",
-      "sha256": "86fa43c8de92f02293b41562e6fb25301c6fe878ac4f6c26118269e448514238"
+      "sha256": "41c174e0b27628dda17e71e0827e1129b4d07643f44a36084aace4328b4f9c1c"
     },
     "cosine_bank": {
       "path": "cosine_bank.json.gz",
@@ -36,7 +36,7 @@
   "source_observation_cache_version": "report-evidence-fingerprint-v1",
   "reference_reports": 486,
   "classifier_view": "all_context_v2",
-  "model_version": "all-context-v2-full-537-20261124",
+  "model_version": "all-context-v2-full-537-family-weighted-v1",
   "class_counts": {
     "硬件故障": 308,
     "容器故障": 39,
@@ -51,7 +51,12 @@
   "reference_prepared_sha256": "ee60f1c27d47a316e823f1ecdb0935d53318cee411eb30ddaa9f6b12354c578f",
   "classifier_reuse": {
     "training_corpus_sha256": "b751e6584bbe84a8a7ddb614f5aaa671ca6cd1490f07de636e64e428568c7339",
-    "model_sha256": "86fa43c8de92f02293b41562e6fb25301c6fe878ac4f6c26118269e448514238",
+    "model_sha256": "41c174e0b27628dda17e71e0827e1129b4d07643f44a36084aace4328b4f9c1c",
     "label_source": "packaged_report_archive"
+  },
+  "family_weights": {
+    "all_context": 0.5,
+    "templates": 1.0,
+    "sequences": 0.5
   }
 }

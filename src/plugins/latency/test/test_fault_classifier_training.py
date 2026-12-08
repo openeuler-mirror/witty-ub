@@ -207,6 +207,22 @@ async def test_classifier_upgrade_retains_active_model_until_confirmed_cases_cha
 
 
 @pytest.mark.asyncio
+async def test_existing_unweighted_version_migrates_once(training_env, monkeypatch):
+    env = training_env
+    env.cases.append(case())
+    with monkeypatch.context() as patch:
+        patch.setattr(module.runtime().family_training, 'WEIGHTS', {})
+        await Service.reconcile()
+    await Service.reconcile()
+    await Service.reconcile()
+    assert len(env.builds) == 2
+    active = module.runtime().model_registry.active_directory()
+    assert json.loads((active/'manifest.json').read_bytes())['family_weights'] == {
+        'all_context': 0.5, 'templates': 1.0, 'sequences': 0.5}
+    assert (env.root/'versions/model-0').is_dir()
+
+
+@pytest.mark.asyncio
 async def test_changes_during_training_discard_stale_bundle_and_restart_immediately(training_env,monkeypatch):
     env=training_env;env.cases.append(case())
     def changing(*args):

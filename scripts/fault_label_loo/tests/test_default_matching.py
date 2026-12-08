@@ -46,6 +46,185 @@ def fixtures():
 
 
 class DefaultPolicyTests(unittest.TestCase):
+    def test_peer_success_requires_target_cluster_distinct_trace_and_time_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            def row(time, ip, trace, cluster, message):
+                return f'2026-12-01 00:00:{time}|I|worker|{ip}|pid|{trace}|{cluster}|{message}\n'
+            failure = row('10', '10.0.0.1', 'failed', 'cluster', 'Not connected to 10.0.0.2:42')
+            (path/'worker.log').write_text(failure)
+            invalid = [
+                ('15.001', '10.0.0.2', 'ok', 'cluster', '0'),
+                ('09', '10.0.0.2', 'ok', 'cluster', '0'),
+                ('12', '10.0.0.1', 'ok', 'cluster', '0'),
+                ('12', '10.0.0.2', 'failed', 'cluster', '0'),
+                ('12', '10.0.0.2', '-', 'cluster', '0'),
+                ('12', '10.0.0.2', 'ok', 'other', '0'),
+                ('12', '10.0.0.2', 'ok', 'cluster', '1'),
+            ]
+            (path/'access.log').write_text(''.join(row(*r) for r in invalid))
+            groups = [['failed'], ['ok'], []]
+            self.assertEqual(engine.peer_activity.scan(path, groups), (None, [None]*3))
+            with gzip.open(path/'access.log.gz', 'wt') as out:
+                out.write(row('15', '10.0.0.2', 'ok', 'cluster', '0'))
+            report, faults = engine.peer_activity.scan(path, groups)
+            self.assertTrue(engine.peer_activity.valid_witness(report))
+            self.assertEqual(report['support'], 'hard_rpc')
+            self.assertEqual(report['delay_ms'], 5000)
+            self.assertEqual(report['success_trace_id'], 'ok')
+            self.assertEqual(faults, [report, None, None])
+
+    def test_reconnect_needs_a_second_target_and_trace_from_same_worker_in_scope(self):
+        def row(time, host, pid, trace, cluster, message):
+            return f'2026-12-01T00:00:{time}|W|worker|{host}|{pid}|{trace}|{cluster}|{message}\n'
+
+        def reconnect(time='15', host='10.0.0.1', pid='41:99', trace='second', cluster='c', dst='10.0.0.3'):
+            return row(time, host, pid, trace, cluster,
+                       f'TryReconnectRemoteWorker triggered, remoteAddress={dst}:42')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/'access.log').write_text(row('11', '10.0.0.2', '7:8', 'ok', 'c', '0'))
+            groups = [['first'], ['second'], ['first', 'second']]
+            def scan(second, first_pid='41:1'):
+                first = reconnect(time='10', trace='first', dst='10.0.0.2', pid=first_pid)
+                (path/'worker.log').write_text(first + second)
+                return engine.peer_activity.scan(path, groups)
+
+            for invalid in ('', reconnect(time='15.001'), reconnect(time='04.999'),
+                            reconnect(dst='10.0.0.2'), reconnect(trace='first'),
+                            reconnect(cluster='other'), reconnect(host='10.0.0.4'), reconnect(pid='42:1')):
+                with self.subTest(second=invalid):
+                    self.assertEqual(scan(invalid), (None, [None]*3))
+            self.assertEqual(scan(reconnect(pid='-'), first_pid='-'), (None, [None]*3))
+            for time, offset in [('05', -5000), ('15', 5000)]:
+                report, faults = scan(reconnect(time=time))
+                self.assertEqual(faults, [None, None, report])
+                self.assertTrue(engine.peer_activity.valid_witness(report))
+                self.assertEqual(report['support'], 'two_reconnect_targets')
+                self.assertEqual((report['src_pid'], report['second_dst'], report['second_error_trace_id'],
+                                  report['reconnect_offset_ms']), ('41', '10.0.0.3', 'second', offset))
+                self.assertFalse(engine.peer_activity.valid_witness({**report, 'second_dst': report['dst']}))
+
+    def test_retry_pair_requires_matching_remote_reads_at_both_targets(self):
+        def row(second, host, trace, msg):
+            return f'2026-12-01T00:00:{second}|I|worker|10.0.0.{host}|42:9|{trace}|cluster|{msg}\n'
+        def read(second, host, trace, key='k', code='0', size=8):
+            return row(second, host, trace, f'{code}|DS_POSIX_REMOTE_MGET|100|{size}|{{Object_key:[{key}]}}|')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/'worker.log').write_text(
+                row('10', 1, 'a', 'TryReconnectRemoteWorker triggered remoteAddress=10.0.0.2:42') +
+                row('15', 1, 'b', 'TryReconnectRemoteWorker triggered remoteAddress=10.0.0.3:42'))
+            prefix = read('20', 2, 'a', code='1006', size=0) + read('25', 2, 'a') + read('04', 3, 'b', code='1006')
+            def scan(last):
+                (path/'access.log').write_text(prefix + last)
+                return engine.peer_activity.scan(path, [['a'], ['b'], ['a','b']])
+            ranking = ['Worker故障', 'OS故障', '硬件故障']
+            for last in ['', read('02', 3, 'b'), read('09.001', 3, 'b'), read('09', 3, 'b', size=0),
+                         read('09', 3, 'b', key='other'), read('09', 3, 'x'), read('09', 4, 'b')]:
+                with self.subTest(last=last):
+                    self.assertIsNone(engine.peer_activity.select_override(ranking, scan(last)[0]))
+            report, faults = scan(read('09', 3, 'b'))
+            self.assertIsNone(faults[0])
+            self.assertIsNone(faults[1])
+            self.assertEqual(report, faults[2])
+            method, proof = engine.peer_activity.select_override(ranking, report)
+            self.assertEqual(method, 'two_target_retry_recovery')
+            self.assertEqual([t['retry_delay_ms'] for t in proof['targets']], [5000, 5000])
+            self.assertIsNone(engine.peer_activity.select_override(['Worker故障','OS故障','容器故障','硬件故障'], report))
+            self.assertIsNone(engine.peer_activity.select_override(['OS故障','Worker故障','硬件故障'], report))
+            proof['targets'][0]['returned_bytes'] = 0
+            self.assertIsNone(engine.peer_activity.select_override(ranking, report))
+
+    def test_peer_override_uses_weighted_worker_hardware_order_only(self):
+        q, s, r, c, model, bank = fixtures()
+        model['view'] = 'all_context_v2'
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        model['coefficients'][model['classes'].index('Worker故障')] = [4.]
+        def decision():
+            return engine.match(q, None, s, r, c, model=model, references=bank)['decision']
+        original = decision()
+        self.assertEqual(original['label'], 'Worker故障')
+        c['peer_activity'] = dict(cluster='c', src='10.0.0.1', dst='10.0.0.2',
+                                  error_trace_id='failed', success_trace_id='ok', delay_ms=100)
+        self.assertEqual(decision()['label'], 'Worker故障')  # Old sidecar lacks the error kind.
+        c['peer_activity'].update(support='hard_rpc', rpc_error='RPC peer dead')
+        with patch.dict(c, peer_activity={'delay_ms': 1}):
+            self.assertEqual(decision()['label'], 'Worker故障')
+        changed = decision()
+        self.assertEqual((changed['classifier_label'], changed['label']), ('Worker故障', '硬件故障'))
+        self.assertEqual(changed['override_method'], 'peer_activity_5s')
+        self.assertEqual(changed['scores'], original['scores'])
+        del model['metadata']['family_weights']
+        self.assertEqual(decision()['label'], 'Worker故障')
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        model['coefficients'][model['classes'].index('容器故障')] = [3.]
+        self.assertEqual(decision()['label'], 'Worker故障')
+        q['status_codes'] = ['3']
+        self.assertEqual(decision()['method'], 'misoperation_rule')
+
+    def test_software_evidence_refines_only_weighted_classifier_decisions(self):
+        q, s, r, c, model, bank = fixtures()
+        model['view'] = 'all_context_v2'
+        model['coefficients'][model['classes'].index('Worker故障')] = [4.]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'kvcache.INFO.log'
+            log.write_text('2026-12-01T12:12:12 | W | urma_manager.cpp:2 | worker | 1:2 | t | cluster | Failed to import target jetty\n')
+            c['software_evidence'], = engine.software_evidence.scan(tmp, [{'t'}])
+
+        def match(**kwargs):
+            return engine.match(q, None, s, r, c, model=model, references=bank, **kwargs)['decision']
+
+        self.assertEqual(match()['label'], 'Worker故障')
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        decision = match()
+        self.assertEqual((decision['classifier_label'], decision['label']), ('Worker故障', 'URMA故障'))
+        self.assertEqual(decision['software_selection']['steps'][0]['rows'][0]['line'], 1)
+        self.assertNotIn('software_selection', match(allow_classifier=False))
+        q['status_codes'] = ['3']
+        self.assertEqual(match()['method'], 'misoperation_rule')
+
+    def test_two_target_retry_os_review_requires_both_votes_in_the_same_scope(self):
+        q, s, r, c, model, bank = fixtures()
+        model['view'] = 'all_context_v2'
+        model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
+        model['coefficients'][model['classes'].index('Worker故障')] = [4.]
+        c['families']['templates'] = {'remote_read': 1.}
+        template = 'mined2:templates:remote_read'
+        query = extraction.vector('all_context_v2', cosine_matching.observed_vector(q, s, r), c)
+        retry = 'two_target_retry_recovery'
+        for branch, full_label, template_label, expected_method in (
+            (retry, 'OS故障', 'OS故障', 'two_target_retry_os_consensus'),
+            (retry, 'OS故障', '硬件故障', retry),
+            (retry, 'OS故障', None, retry),
+            (retry, '硬件故障', 'OS故障', retry),
+            ('peer_activity_5s', 'OS故障', 'OS故障', 'peer_activity_5s'),
+        ):
+            with self.subTest(branch=branch, full=full_label, template=template_label):
+                cases = [
+                    dict(id='same-source', label='Worker故障', all_context_vector=query),
+                    dict(id='same-identity', identity=['query'], label='Worker故障', all_context_vector=query),
+                    dict(id='full', label=full_label, all_context_vector={k:v for k,v in query.items() if k != template}),
+                ]
+                if template_label:
+                    cases.append(dict(id='template', label=template_label, all_context_vector={template:1.}))
+                with patch.object(engine.peer_activity, 'select_override', return_value=(branch, {'support': branch})):
+                    matched = engine.match(q, cases, s, r, c, model=model, references=bank,
+                                           excluded_sources=['same-source'], query_identities=['query'], knowledge_cases=[])
+                decision = matched['decision']
+                self.assertEqual(matched['retrieval_decision']['label'], full_label)
+                self.assertEqual(decision['classifier_label'], 'Worker故障')
+                self.assertEqual(decision['peer_activity']['support'], branch)
+                self.assertEqual(decision['override_method'], expected_method)
+                self.assertEqual(decision['label'], 'OS故障' if expected_method == 'two_target_retry_os_consensus' else '硬件故障')
+                if branch == retry and full_label == 'OS故障':
+                    self.assertEqual(decision['template_k4']['label'], template_label)
+                    self.assertEqual(decision['template_k4']['supporting_case_ids'], ['template'] if template_label else [])
+                else:
+                    self.assertNotIn('template_k4', decision)
+
     def test_generated_report_uses_final_label_for_live_knowledge_cases(self):
         q, s, r, c, model, bank = fixtures()
         data = report_data()
@@ -162,7 +341,8 @@ class DefaultPolicyTests(unittest.TestCase):
         }}]}
         _, structured, _ = engine.fixed_matching.extract_report(data)
         bank = {"schema_version": cosine_matching.VERSION, "sources": [], "cases": []}
-        result = engine.match(q, cases, structured, r, references=bank)
+        # Exercise stage-based retrieval independently of the installed classifier's component.
+        result = engine.match(q, cases, structured, r, references=bank, allow_classifier=False)
         self.assertEqual([row["case_id"] for row in result["knowledge_candidates"]], ["stored-stage"])
 
     def test_misoperation_case_must_match_the_rule_label_pair(self):

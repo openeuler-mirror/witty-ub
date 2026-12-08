@@ -23,13 +23,21 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 | `cosine_bank.json.gz` | 537 份内置报告的全特征观测，按来源身份和报告证据指纹检索。其中 486 个来源有 K4 参考标签，共 526 个候选案例 |
 | `manifest.json` | 文件校验、特征版本、训练来源与用途说明 |
 
-运行时使用随部署分发的资产和 Python 标准库。内置模型 `all-context-v2-full-537-20261124` 使用 `/root/loo/reports_1124` 和 CSV 真值做一次全量拟合。v1 的 82.50% 故障域准确率和 76.54% 故障组件准确率来自每折独立重训的 LOO。全量权重的独立测试分数留空。
+运行时使用随部署分发的资产和 Python 标准库。内置模型 `all-context-v2-full-537-family-weighted-v1` 使用 `/root/loo/reports_1124` 和 CSV 真值做一次全量拟合。v1 的 82.50% 故障域准确率和 76.54% 故障组件准确率来自每折独立重训的 LOO。全量权重的独立测试分数留空。
 普通诊断不会训练或更新权重；后台重训与诊断请求分开执行。报告中记录 `model_id` 和真实采用的路径。
 
 ## 特征和退化条件
 
 `mined_log_features_v2.scan` 从真实 I/W/E 消息列提取角色/组件/阶段上下文。
 内置模型和后台重训模型将基础观测、统一单位数值、阶段、对比、时间、上下文、模板与序列合并为 `all_context_v2`。模型输入来自报告结构化证据和日志消息列。已发布的旧版 `numeric_units` 模型仍可按其词表推理，直到新版本发布。
+训练先按 MaxAbs 缩放，再对特征族使用 `all_context=0.5`、`templates=1`、`sequences=0.5`，其余族取 1。部署系数已包含缩放和族权重。
+
+加权模型首选 Worker、次选硬件时，默认流程检查原始日志。明确的 RPC 错误（例如 `RPC peer dead` 或 `Host is down`）可以作为错误侧证据。仅出现 `TryReconnectRemoteWorker triggered` 时，同集群、同源 IP、同一 PID 的 Worker 须在 5 秒内用不同 trace 向两个不同对端发起重连。两条路径均要求首个被选中的目标 IP 在该错误发生后 0 至 5 秒内有另一条 trace 的成功 access 记录，才改判硬件。多故障报告要求错误侧的所有佐证 trace 都属于对应故障。报告保留原始模型分数和 `classifier_label`，以 `override_method=peer_activity_5s` 记录改判。`peer_activity.support` 区分 `hard_rpc` 与 `two_reconnect_targets`，后者同时记录源 PID、第二个目标和 trace，以及相对第一条重连的时间差。旧观测旁车缺少错误类型和佐证时，重新从原始日志提取即可使用当前规则。该规则用于探索性标签选择，命中仍可能来自 Worker 故障。
+
+加权模型首选 Worker、硬件排第二或第三时，还检查两个不同目标的重试记录。同一集群、源 IP 和 PID 的 Worker 在 5 秒内用不同 trace 发起两次对端重连。每个目标的 access 日志都须在对应 trace、同一对象列表的 `DS_POSIX_REMOTE_MGET` 上先记录 `1006`，随后 5 秒内返回 `0` 且字节数大于零。源端配对与各目标的重试耗时分别按本机时间计算。满足条件时记录 `override_method=two_target_retry_recovery`，并存下两个目标、trace、对象与返回字节数。原先的对端活动规则同时命中时，优先沿用其决策记录。
+
+仅当上述双目标重试分支生效且全特征 K4 首选 OS 时，用同一候选库、同一故障范围和同源排除条件，只以日志模板特征（`mined2:templates:`）重新计算余弦相似度并执行相同的 K4 投票。两次均选 OS 时，最终组件改为 `OS故障`，记录 `override_method=two_target_retry_os_consensus`。模板投票选其他组件或缺少可比模板时，仍判硬件。`retrieval_decision` 记录全特征投票，`decision.template_k4` 记录实际执行的模板投票及其支持案例。
+
 保持 v6 同版单位规则：显式 ns/us/ms/s 等单位会转换，裸字段仅推断 us/ms 后缀；
 其他未识别单位的裸值保留为 `value`，不假定为微秒。扩展单位规则须升级提取器并重建部署资源。
 
@@ -129,7 +137,7 @@ python3 scripts/match_baseline.py --query /tmp/query.json \
 来自随包冻结报告，指纹绑定内置权重的哈希。在发布包的 `manifest.json` 中可通过
 `classifier_origin` 和 `classifier_model_id` 查看实际采用的权重。
 其余情况下，后台使用 `all_context_v2`、Logistic C=0.1、无类别重加权，从有效全量样本拟合。
-实际拟合时按当前训练配置生成权重；只有已确认案例或其检验记录发生变化，才需要更新已发布模型。
+已发布模型缺少当前特征族权重时，后台按当前配置发布一次新版本。之后按已确认案例及其检验记录的变化更新。
 报告生成前的预测与事后确认标签仅作追溯记录；自动训练不生成新的独立测试准确率。
 
 ### 数据不足的处理
@@ -161,3 +169,14 @@ Docker 的前后端角色共享持久卷 `witty-ub-classifier-models`。跨机�
 `GET /diag_case_library/classifier/status` 返回状态；
 `POST /diag_case_library/classifier/retrain` 沿用操作人校验用于失败重试。
 仓库根 `scripts/fault_label_loo/` 保留离线资源构建及评估流程；生产自动训练由后端调度，报告流程不拟合。
+
+### Worker 与软件组件的日志复核
+
+加权合并特征分类器完成对端活动及 OS 投票后，按以下顺序复核。每个故障只用自身 `evidence_traces` 的代表 trace 作锚点。报告级复核使用主故障的代表 trace。
+
+1. 当前为 Worker 时，同文件、集群、主机、PID:TID、代表 trace 中，负返回值且 errno 非零的 `urma_tlv_ioctl` 之后 1 秒内出现 Jetty 导入失败，选 UDMA。
+2. 同集群两个 SDK 主机在不同 trace 上对同一 Worker 地址和端口报 Create 最终 RPC deadline，间隔不超过 5 秒且至少一条为代表 trace，选 Worker。
+3. 余下 Worker 的代表 trace 出现 Jetty 导入失败且无第一条的驱动配对时，试选 URMA。若同一集群、Worker、客户端操作的两条代表 trace 分别出现 Worker 导入失败并伴随 SDK 失败，以及 Worker 写完成超时并伴随 SDK 1010 终态，则撤回本次改判。后者须匹配 URMA 请求号和源、目的地址。
+4. 余下 Worker 在采集范围内出现成功回退 TCP 时试选容器。若同一代表 trace、集群及对象上，一个 Worker 的 REMOTE_GET 返回 2005，另一 Worker 的 GET 与 SDK GET 均成功且非零字节数相同，则撤回本次改判。
+
+最终选择及日志位置记在 `decision.software_selection.steps`。成功回退 TCP 是采集级间接信号。两条撤回条件仅作用于本轮对应的试选。业务误操作、分类器退化及显式融合路径沿用各自的决策。

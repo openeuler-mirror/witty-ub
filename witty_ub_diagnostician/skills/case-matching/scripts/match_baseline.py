@@ -38,6 +38,19 @@ def main(argv=None):
         import default_matching
         import mined_log_features_v2
         context=mined_log_features_v2.scan(args.log_dir) if args.log_dir else default_matching.unknown_context()
+        if args.fault_index is None:
+            witness, _ = default_matching.peer_activity.scan(args.log_dir)
+        else:
+            fault = payload['faults'][args.fault_index]
+            _, (witness,) = default_matching.peer_activity.scan(
+                args.log_dir, [default_matching.peer_activity.fault_trace_ids(fault)])
+        if witness:
+            context['peer_activity'] = witness
+        software = default_matching.software_evidence
+        anchors = software.report_anchors(payload) if args.fault_index is None else software.anchors(fault)
+        evidence, = software.scan(args.log_dir, [anchors])
+        if evidence:
+            context['software_evidence'] = evidence
         context['provenance']['source_identities']=default_matching.identities(payload)
         args.out.with_name(args.out.stem+'.mined.json').write_text(json.dumps(context,ensure_ascii=False,allow_nan=False)+'\n')
     else:

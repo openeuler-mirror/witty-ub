@@ -36,7 +36,7 @@
 修改报告目录 `WITTY_REPORT_DIR` 不会改变部署启动器明确指定的模型目录。
 `WITTY_CASE_MATCHING_DIR` 用于指定后端提取代码及初始资源目录，通常无需修改。
 
-源码部署直接读取仓库中的 case-matching 资源。RPM 安装助手校验包内权重、参考库及提取器。容器镜像构建也会校验后端与 Agent 各自打包的资源。三个部署方式共享相同的内置模型 `all-context-v2-full-537-20261124`。使用 `Dockerfile.rpm` 时，RPM 仓需提供包含该运行时的新版后端包。
+源码部署直接读取仓库中的 case-matching 资源。RPM 安装助手校验包内权重、参考库及提取器。容器镜像构建也会校验后端与 Agent 各自打包的资源。三个部署方式共享相同的内置模型 `all-context-v2-full-537-family-weighted-v1`。使用 `Dockerfile.rpm` 时，RPM 仓需提供包含该运行时的新版后端包。
 
 源码部署在启动时创建运行目录并赋予部署用户写权限；nohup 与 systemd 使用相同路径。
 Agent 的报告根目录也与后端统一为 `/var/witty-ub/reports`，可以同时为两端设置 `WITTY_REPORT_DIR` 覆盖。
@@ -61,7 +61,7 @@ install -d -m 0750 %{buildroot}/var/witty-ub/fault_classifier
 构建新包时须使用包含本次源码改动的新源码归档；本仓 `build.sh --rpm` 从已发布仓库安装 RPM，不会代为构建新 RPM。
 
 后端 systemd 单元和 RPM manager 都读取可选的 `/etc/witty-ub/classifier.env`。
-普通升级保留数据库案例、预置报告导入状态、已发布模型和本机训练基线。
+普通升级保留数据库案例、预置报告导入状态、已发布版本和本机训练基线。升级到特征族加权模型时，后台核对当前语料并发布新版本，旧版本保留在版本目录中。
 后端显式执行 manager 的 `clean` 会同时清理训练权重、状态、种子和缓存，使其与清空后的案例库一致。
 初始资源仍由 RPM 管理。部署管理器会检查分类器资源；旧包缺少资源时会提示升级并停止部署或启动。
 
