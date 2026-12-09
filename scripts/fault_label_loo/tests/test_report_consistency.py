@@ -17,7 +17,7 @@ import default_matching
 import generate_report
 import render_report
 import report_trace_counts
-from test_fixed_policy import inputs
+from test_fixed_policy import inputs, k4_only_registry
 from test_render_report_cli import report_data
 
 
@@ -130,6 +130,10 @@ class ReportConsistencyTests(unittest.TestCase):
             brpc = {"fault_type": "brpc", "basic_info": {"batch_id": "batch", "fault_trace_cnt": 5}}
             report_trace_counts.attach_trace_counts(brpc, None)
             self.assertEqual(brpc["basic_info"]["fault_trace_cnt"], 5)
+
+class ReportCaseVoteTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(k4_only_registry())
 
     def test_second_level_is_filled_with_traceable_case_consensus(self):
         data = worker_report()
@@ -348,6 +352,7 @@ class ReportConsistencyTests(unittest.TestCase):
         errors, _ = render_report.validate(labelled)
         self.assertTrue(any('标签选择策略' in error for error in errors))
 
+class ReportCatalogTests(unittest.TestCase):
     def test_reports_require_a_valid_catalog_fallback_when_draft_and_cases_are_missing(self):
         payload = report_data()
         payload['incident_summary'] = {'primary_fault_id': 'F01', 'one_line_conclusion': '进程故障'}

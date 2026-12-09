@@ -82,9 +82,7 @@ build_web() {
     [ -f "$WEB_DIR/package.json" ] || die "$WEB_DIR 不是有效的前端目录"
     pushd "$WEB_DIR" >/dev/null
     log "构建 exp 前端（$WEB_DIR）"
-    if [ ! -d node_modules ]; then
-        npm ci --no-audit --no-fund --registry="$NPM_REGISTRY"
-    fi
+    npm ci --no-audit --no-fund --registry="$NPM_REGISTRY"
     npm run build-only
     [ -d dist ] || die "构建未产生 dist/"
     popd >/dev/null
@@ -110,10 +108,10 @@ start_nohup() {
 do_install() {
     mkdir -p "$LOG_DIR" "$RUN_DIR"
     write_env_file
-    if [ ! -f "$WEB_DIR/dist/index.html" ]; then
-        build_web
+    if [ "${SKIP_BUILD:-0}" = 1 ]; then
+        [ -f "$WEB_DIR/dist/index.html" ] || die "未找到预构建产物 $WEB_DIR/dist/index.html"
     else
-        log "复用已有 dist（$WEB_DIR/dist；如需重建先删除该目录）"
+        build_web
     fi
 
     if use_systemd; then
@@ -124,9 +122,10 @@ do_install() {
     fi
 
     sleep 2
-    local port="$WITTY_WEB_EXP_PORT"
+    local port="$WITTY_WEB_EXP_PORT" host_ip
+    host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')" || host_ip=""
     curl --noproxy 127.0.0.1 -sf -o /dev/null "http://127.0.0.1:${port}/" &&
-        log "exp 前端就绪: http://$(hostname -I 2>/dev/null | awk '{print $1}'):${port}/" ||
+        log "exp 前端就绪: http://${host_ip:-127.0.0.1}:${port}/" ||
         warn "exp 前端暂未响应，请查看: journalctl --user -u $UNIT_NAME -n 50 --no-pager"
     curl --noproxy '*' -sf -o /dev/null --max-time 5 "${WITTY_BACKEND_URL}/health_check" &&
         log "后端可达: ${WITTY_BACKEND_URL}/health_check" ||

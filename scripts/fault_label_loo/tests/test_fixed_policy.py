@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,7 +32,28 @@ def inputs():
     return query, structured, fixed_observations.unknown(), cases
 
 
+@contextlib.contextmanager
+def k4_only_registry():
+    """Use the same published, insufficient-data state as a backend with too few labels."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        version = root / 'versions' / 'k4-only'
+        version.mkdir(parents=True)
+        manifest = json.loads((default_matching.ASSETS / 'manifest.json').read_text())
+        bank = manifest['files']['cosine_bank']['path']
+        (version / bank).symlink_to(default_matching.ASSETS / bank)
+        manifest['files'].pop('numeric_classifier')
+        manifest['classifier_disabled_reason'] = 'insufficient_training_data'
+        (version / 'manifest.json').write_text(json.dumps(manifest))
+        (root / 'active.json').write_text(json.dumps({'version': version.name}))
+        with patch.dict(os.environ, {'WITTY_CLASSIFIER_MODEL_DIR': str(root)}):
+            yield
+
+
 class FixedPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(k4_only_registry())
+
     def test_api_uses_fixed_vote(self):
         query, structured, raw, cases = inputs()
         result = baseline_matching.match(query, cases, structured, raw)
@@ -86,7 +108,8 @@ class FixedPolicyTests(unittest.TestCase):
 
     def test_http_route_uses_same_fixed_decision_without_report_prose(self):
         query, structured, raw, cases = inputs()
-        case = {'id': 'history', 'first_level_label': 'Coordinator故障', **query, 'structured': structured}
+        case = {'id': 'history', 'first_level_label': 'Coordinator故障', 'status': 'confirmed',
+                'verification_json': {'closed_loop': True}, **query, 'structured': structured}
         payload = {'matches': [{'case': case}], 'total': 1}
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

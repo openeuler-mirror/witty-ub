@@ -1622,6 +1622,10 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {% macro donut_chart(items, total='', total_label='') -%}
 {%- set palette = ['#4f7cff', '#37c7b5', '#8fb0ff', '#F59E0B', '#E5484D', '#8B5CF6', '#0EA5E9', '#EC4899'] -%}
 {%- set gray = '#C3CBD4' -%}
+{%- set measured = items | selectattr('pct', 'defined') | rejectattr('pct', 'none') | list -%}
+{%- set show_chart = measured and measured | length == items | length -%}
+<div class="donut-row">
+{%- if show_chart -%}
 {%- set ns = namespace(grad='', start=0.0) -%}
 {%- for item in items -%}
   {%- set end = ns.start + (item.pct | float) -%}
@@ -1631,22 +1635,22 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {%- endfor -%}
 {%- set remainder = (100 - ns.start) | round(2) -%}
 {%- if remainder > 0.5 -%}{%- set ns.grad = ns.grad ~ ', ' ~ gray ~ ' ' ~ (ns.start | round(2)) ~ '% 100%' -%}{%- endif -%}
-<div class="donut-row">
   <div class="donut" style="background: conic-gradient({{ ns.grad }});">
     <div class="donut-hole">
       {% if total %}<div class="dh-num">{{ total }}</div><div class="dh-lbl">{{ total_label }}</div>{% endif %}
     </div>
   </div>
+  {% endif %}
   <ul class="donut-legend">
     {% for item in items %}
     <li>
       <span class="lg-dot" style="background:{{ palette[loop.index0 % (palette | length)] }};"></span>
       <span class="lg-name{% if item.code or item.pod or item.host %} mono{% endif %}">{% if item.code %}{{ item.code }} {{ item.name }}{% elif item.domain %}{{ item.domain }}{% elif item.pod %}{{ item.pod }}{% if item.host %} <span class="text-gray">@{{ item.host }}</span>{% endif %}{% elif item.host %}{{ item.host }}{% endif %}</span>
       {% if item.fault %}<span class="fault-tag-sm">{{ item.fault }}</span>{% endif %}
-      <span class="lg-pct">{{ item.pct }}%</span>
+      {% if item.pct is defined and item.pct is not none %}<span class="lg-pct">{{ item.pct }}%</span>{% endif %}
     </li>
     {% endfor %}
-    {% if remainder > 0.5 %}
+    {% if show_chart and remainder > 0.5 %}
     <li><span class="lg-dot" style="background:{{ gray }};"></span><span class="lg-name">其他</span><span class="lg-pct">{{ remainder }}%</span></li>
     {% endif %}
   </ul>

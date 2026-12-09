@@ -1,5 +1,16 @@
 # witty-ub 容器化部署
 
+## 部署当前源码
+
+在源码仓根目录构建并显式选择本次镜像。工作区的修改也会进入构建。
+
+```bash
+bash build.sh --version local-test
+bash deploy/docker/deploy_witty.sh --image witty-ub:local-test
+```
+
+本机已有从 `Dockerfile.base --target base` 构建的基础镜像时，可设置 `WITTY_BASE_IMAGE=<本地标签>` 复用。如果构建代理只监听宿主机回环地址，设置 `WITTY_BUILD_NETWORK=host` 并导出 `http_proxy`、`https_proxy`。
+
 ## 概述
 
 容器化部署提供环境一致性、快速部署、易于扩展等优势。**分离部署使用按角色构建的镜像**：`witty-ub:backend` 承载数据卷与 FastAPI，无出网要求；`witty-ub:frontend` 承载 Nginx 与 OpenCode，LLM key 与经验库随前端节点。两者可以运行在不同机器上；单机部署使用全量镜像 `witty-ub:latest`。

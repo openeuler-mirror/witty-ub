@@ -204,28 +204,15 @@ build_frontend() {
         _err "Node.js 不可用，无法编译前端"
         exit 1
     fi
-    if ! npm ping --silent 2>/dev/null; then
-        _warn "npm registry 不可达 (SSL 代理拦截?)"
-        _info "已检测到 .npmrc 文件:"
-        grep -H '^registry=' "$WEB_DIR/.npmrc" "$PROJECT_DIR/.npmrc" 2>/dev/null || true
-        _info "可尝试: npm config set strict-ssl false"
+    # 完整部署按锁文件更新依赖，安装或构建失败时阻止旧 dist 继续上线。
+    if ! npm ci --no-audit --no-fund >"$LOG_DIR/frontend-build.log" 2>&1; then
+        _err "npm ci 失败，见 $LOG_DIR/frontend-build.log"
+        tail -30 "$LOG_DIR/frontend-build.log" >&2
+        return 1
     fi
-    # 依赖装不上就是硬失败：前端跑不起来必须让部署当场失败，不能"部署成功但页面打不开"。
-    if [ ! -d node_modules ]; then
-        if ! npm install --silent 2>&1 | tee "$LOG_DIR/frontend-build.log" >/dev/null; then
-            _err "npm install 失败，前端无法启动（日志: $LOG_DIR/frontend-build.log）"
-            tail -30 "$LOG_DIR/frontend-build.log" >&2 || true
-            exit 1
-        fi
-    fi
-    if ! npm run build-only 2>&1 | tee "$LOG_DIR/frontend-build.log"; then
-        if [ -d dist ] && [ -n "$(ls -A dist 2>/dev/null)" ]; then
-            _warn "前端编译失败，但已有 dist/ 可用（vite preview 仍能起；日志见 $LOG_DIR/frontend-build.log）"
-        else
-            _err "前端编译失败且没有可用的 dist/，前端无法启动（日志: $LOG_DIR/frontend-build.log）"
-            tail -30 "$LOG_DIR/frontend-build.log" >&2 || true
-            exit 1
-        fi
+    if ! npm run build-only 2>&1 | tee -a "$LOG_DIR/frontend-build.log"; then
+        _err "前端编译失败，见 $LOG_DIR/frontend-build.log"
+        return 1
     fi
     cd "$PROJECT_DIR"
     _log "前端编译完成: $WEB_DIR/dist/"
@@ -1103,7 +1090,7 @@ main_deploy() {
     # backend 角色也需要: 知识库 Skill/Wiki 管理 API (端口 8082) 运行在后端节点。
     install_agent_deps || _warn "experience-skill 依赖未就绪，Skill/Wiki 管理和 Agent 技能会报 uv not found"
     if [ "$WITTY_ROLE" != "backend" ]; then
-        build_frontend
+        build_frontend || return 1
     fi
     if [ "$WITTY_ROLE" != "frontend" ]; then
         build_cpp
