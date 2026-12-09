@@ -41,6 +41,7 @@ class ClassifierTrainingStatus(BaseModel):
     sample_count: int | None = None
     skipped_case_count: int = 0
     model_version: str | None = None
+    classifier_origin: str | None = None
     started_at: str | None = None
     completed_at: str | None = None
     pending_changes: bool = False

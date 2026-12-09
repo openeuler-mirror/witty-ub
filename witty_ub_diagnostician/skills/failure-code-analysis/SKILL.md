@@ -178,7 +178,7 @@ Top N 高频错误码（空=全量），时间范围用阶段二的故障窗口�
 
 ### 5.3 根因综合输出
 
-按置信度从高到低排序候选根因，每条必须具备：
+按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)给出三级标签和排序后的可能原因。每条候选根因必须具备：
 1. **现场证据**（≥1 条来自 `POST /log_failure_event_result/list_trace_events` /
    `POST /log_failure_event_result/list_log_events` /
    `POST /log_failure_event_result/metrics/err_code` 的事实数据）

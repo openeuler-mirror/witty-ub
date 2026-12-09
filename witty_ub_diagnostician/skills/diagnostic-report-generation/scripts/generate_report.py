@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Agent report workflow: fixed label policy, then the shared HTML renderer."""
 import argparse
+from collections import defaultdict
+from contextlib import ExitStack
 import copy
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 
 from fault_classification import (
     CLASSIFICATION_FIELDS,
@@ -25,6 +29,7 @@ import fixed_matching
 import match_cases
 import default_matching
 import baseline_matching
+from report_trace_counts import attach_trace_counts
 
 HISTORICAL_SOURCE = 'diag_case_library'
 KNOWLEDGE_SOURCES = {
@@ -103,13 +108,14 @@ def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_b
         result.pop('knowledge_matches', None)
     observed_payload = payload if faults else {**payload, 'faults': [payload]}
     query_identities = default_matching.identities(payload)
-    for index, target in targets:
+    if len(targets) > 1:
+        observations = _fault_observations(faults, log_dir)
+    else:
+        observations = [default_matching.observe(observed_payload, log_dir)]
+    for (index, target), (query, structured, raw, context) in zip(targets, observations):
         candidate_cases = cases
-        query, structured, raw = fixed_matching.extract_report(
-            observed_payload, log_dir, None if index is None else [index])
         stem = 'report' if index is None else f'fault-{index}'
-        for suffix, value in [('.json', query), ('.structured.json', structured), ('.raw.json', raw)]:
-            (work_dir/(stem+suffix)).write_text(json.dumps(value, ensure_ascii=False, indent=2)+'\n')
+        hashes = _write_evidence(work_dir, stem, query, structured, raw, context)
         if cases is not None:
             if classifier_model is not None:
                 from classifier_matching import match as classify
@@ -125,24 +131,17 @@ def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_b
             matched = json.loads((work_dir/(stem+'.matches.json')).read_text())
             candidate_cases = matched['case_envelopes']
             if classifier_model is not None:
-                from classifier_matching import features
-                import feature_vectors,portable_classifier
-                model=json.loads(Path(classifier_model).read_text()) if isinstance(classifier_model,(str,Path)) else classifier_model
-                if model.get('metadata',{}).get('feature_version')!=feature_vectors.VERSION:
-                    raise ValueError('Classifier feature version mismatch')
-                if matched['decision']['method'] not in ('empty','misoperation_rule','user_usage_rule'):
-                    decision=portable_classifier.predict(model,features(query,structured,raw,matched['candidates'],model['view']))
-                    decision.update(method='explicit_classifier',model_id=model['metadata']['model_id'],policy='all-feature-classifier-v1')
-                    matched.update(decision=decision,policy='all-feature-classifier-v1')
-                    matched.pop('knowledge_candidates', None)
+                from classifier_matching import apply_classifier
+                matched = apply_classifier(matched, query, structured, raw, classifier_model)
         target['label_matching'] = {'policy': matched['policy'], 'decision': _audit_decision(matched['decision']),
             'retrieval_decision': _audit_decision(matched.get('retrieval_decision')), 'evidence_prefix': stem,
             'scope': 'fault' if index is not None else 'report',
-            'observation_hashes': {suffix: hashlib.sha256((work_dir/(stem+suffix)).read_bytes()).hexdigest()
-                                   for suffix in ('.json', '.structured.json', '.raw.json')},
+            'fallback_used': matched.get('fallback_used', False),
+            'observation_hashes': hashes,
             'log_files': raw.get('provenance', {}).get('files', [])}
         _apply_label(target, matched, candidate_cases, query_identities)
         _apply_knowledge_matches(target, matched, candidate_cases)
+        (work_dir/(stem+'.matches.json')).write_text(json.dumps(matched, ensure_ascii=False, indent=2)+'\n')
     update_incident_classification(result)
     return result
 
@@ -177,6 +176,7 @@ def _historical_classification(target, matched, cases, query_identities, compone
     modes = baseline_matching.extract_report({'faults': [target]})['failure_mode_ids']
     suggestion = default_matching.suggest_second_level(
         modes, matched, cases, fault_types_for_case_label(component), query_identities,
+        matched.get('query_features'),
     )
     if suggestion['label']:
         return (classification_from_case_labels(component, suggestion['label']),
@@ -241,10 +241,47 @@ def _apply_label(target, matched, cases, query_identities):
     }
 
 
+def _fault_observations(faults, log_dir, peer_witnesses=None, software_witnesses=None):
+    """Partition original log rows by cited trace before running the shared extractors."""
+    trace_ids = [default_matching.peer_activity.fault_trace_ids(fault) for fault in faults]
+    owners = defaultdict(list)
+    for index, ids in enumerate(trace_ids):
+        for trace_id in ids:
+            owners[trace_id.encode()].append(index)
+    with TemporaryDirectory() as tmp:
+        directories = [Path(tmp) / str(index) for index in range(len(faults))]
+        files = (sorted(p for p in Path(log_dir).rglob('*') if p.is_file() and p.name.endswith(('.log', '.log.gz')))
+                 if owners and log_dir is not None else [])
+        for source in files:
+            relative = source.relative_to(log_dir)
+            opener = gzip.open if source.suffix == '.gz' else open
+            with opener(source, 'rb') as stream, ExitStack() as stack:
+                outputs = {}
+                for row in stream:
+                    fields = row.split(b'|', 7)
+                    if len(fields) != 8:
+                        continue
+                    for index in owners.get(fields[5].strip(), ()):
+                        if index not in outputs:
+                            path = directories[index] / relative
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            outputs[index] = stack.enter_context(opener(path, 'wb'))
+                        outputs[index].write(row)
+
+        for i, (fault, ids, directory) in enumerate(zip(faults, trace_ids, directories)):
+            observations = default_matching.observe({'faults': [fault]}, directory if directory.exists() else None,
+                peer_witness=None if peer_witnesses is None else peer_witnesses[i],
+                software_witness=None if software_witnesses is None else software_witnesses[i])
+            context = observations[3]
+            context['provenance']['trace_filter'] = ids
+            yield observations
+
+
 def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,classifier_model=None):
-    """Report-level classifier inference plus observable cosine fallback/reference."""
+    """Classify each fault from its own observations, with a report-wide audit record."""
     if cases is not None:
         cases = [match_cases.case_for_matching(case) for case in cases]
+    api_base = api_base or os.environ.get('WITTY_API_BASE')
     model=classifier_model
     if isinstance(model,(str,Path)):model=default_matching.load_file(str(model))
     if model is not None and model.get('view') not in default_matching.CLASSIFIER_METHODS:
@@ -256,26 +293,35 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
         result.pop('knowledge_matches', None)
     observed_payload = payload if faults else {**payload, 'faults': [payload]}
     assets_dir=default_matching.model_registry.active_directory() or default_matching.ASSETS
-    profile,structured,raw,context=default_matching.observe(observed_payload,log_dir)
+    trace_groups = [default_matching.peer_activity.fault_trace_ids(f) for f in faults] if len(targets) > 1 else []
+    report_peer, fault_peers = default_matching.peer_activity.scan(log_dir, trace_groups)
+    software = default_matching.software_evidence
+    groups = [software.report_anchors(observed_payload)]
+    if len(targets) > 1:
+        groups.extend(software.anchors(f) for f in faults)
+    report_software, *fault_software = software.scan(log_dir, groups)
+    profile,structured,raw,context=default_matching.observe(observed_payload,log_dir,peer_witness=report_peer,
+                                                           software_witness=report_software)
     hashes=_write_evidence(directory,'report',profile,structured,raw,context)
     knowledge_cases = cases
-    configured_api = api_base or os.environ.get('WITTY_API_BASE')
-    if knowledge_cases is None and configured_api:
-        try:
-            knowledge_cases = match_cases.fetch_report_cases(configured_api)
-        except ValueError as error:
-            if api_base:
-                raise
-            print(error, file=sys.stderr)
-    # Explicit API sourcing continues to use verified library cases for the label vote.
     decision_cases = cases
     if cases is None and api_base:
+        knowledge_cases = match_cases.fetch_report_cases(api_base)
         decision_cases = [case for case in knowledge_cases or []
                           if case.get('status') == 'confirmed' and case.get('verification_closed')]
     query_identities = default_matching.identities(payload)
-    matched=default_matching.match(profile,decision_cases,structured,raw,context,model=model,assets_dir=assets_dir,
-                                    query_identities=query_identities,knowledge_cases=knowledge_cases,
-                                    include_catalog_candidates=len(targets) == 1)
+    report_files = context['provenance']['files']
+    report_hash = default_matching.digest(sorted(f['sha256'] for f in report_files)) if report_files else None
+
+    def match_observations(observations, scope, include_catalog):
+        query, observed, raw_logs, mined = observations
+        return default_matching.match(
+            query, decision_cases, observed, raw_logs, mined, model=model, assets_dir=assets_dir,
+            query_identities=query_identities, knowledge_cases=knowledge_cases,
+            scope=scope, report_log_content_sha256=report_hash, include_catalog_candidates=include_catalog,
+        )
+
+    matched = match_observations((profile, structured, raw, context), 'report', len(targets) == 1)
     (directory/'report.matches.json').write_text(json.dumps(matched,ensure_ascii=False,indent=2)+'\n')
     result['label_matching']=_matching_record(matched,'report','report',hashes,raw)
     if len(targets)==1:
@@ -284,14 +330,12 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
         _apply_label(target, matched, knowledge_cases, query_identities)
         _apply_knowledge_matches(target,matched,knowledge_cases)
     else:
-        for index,target in targets:
-            query,observed,_=fixed_matching.extract_report(payload,None,[index])
-            query['log_semantic_profile']=profile['log_semantic_profile'];observed['log']=structured['log']
-            stem=f'fault-{index}';fault_hashes=_write_evidence(directory,stem,query,observed,raw,context)
-            fault_match=default_matching.match(query,decision_cases,observed,raw,context,allow_classifier=False,
-                fallback_reason='multiple_faults_require_fault_scoped_evidence',assets_dir=assets_dir,
-                query_identities=query_identities,knowledge_cases=knowledge_cases,include_catalog_candidates=True)
-            target['label_matching']=_matching_record(fault_match,'fault_profile_with_shared_report_logs',stem,fault_hashes,raw)
+        for index, observations in enumerate(_fault_observations(faults, log_dir, fault_peers, fault_software)):
+            target = faults[index]
+            stem = f'fault-{index}'
+            fault_hashes = _write_evidence(directory, stem, *observations)
+            fault_match = match_observations(observations, 'fault', True)
+            target['label_matching'] = _matching_record(fault_match, 'fault', stem, fault_hashes, observations[2])
             _apply_label(target, fault_match, knowledge_cases, query_identities)
             _apply_knowledge_matches(target,fault_match,knowledge_cases)
             (directory/(stem+'.matches.json')).write_text(json.dumps(fault_match,ensure_ascii=False,indent=2)+'\n')
@@ -305,7 +349,8 @@ def main(argv=None):
     parser.add_argument('out', type=Path, nargs='?', help='输出 HTML；默认沿用报告 skill 的持久化目录')
     parser.add_argument('--cases', type=Path, help='已准备案例信封；不提供时检索已确认案例库')
     parser.add_argument('--log-dir', type=Path, help='本次现场原始日志；缺失时明确记录未知观测')
-    parser.add_argument('--api-base', help='HTTP 案例库地址')
+    parser.add_argument('--api-base', help='在线案例库地址，默认读取 WITTY_API_BASE')
+    parser.add_argument('--trace-stats', type=Path, help='离线模式下使用同范围 /stats/report_trace_counts 的完整响应')
     parser.add_argument('--classifier-model',type=Path,help='覆盖默认分类器权重；退化路径为全特征余弦 K4')
     parser.add_argument('--allow-incomplete', action='store_true')
     parser.add_argument('--labels-only', action='store_true', help='只生成已应用固定标签的 JSON，不渲染 HTML')
@@ -327,7 +372,6 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     labelled_path = work/'labelled_report.json'
-    labelled_path.write_text(json.dumps(labelled, ensure_ascii=False, indent=2)+'\n')
     unresolved = []
     for fault in labelled.get('faults') or [labelled]:
         conclusion = fault.get('conclusion')
@@ -335,6 +379,12 @@ def main(argv=None):
             component = (conclusion or {}).get('component')
             component_hint = f'脚本选定「{component}」' if component else '脚本未选出组件'
             unresolved.append(f"{fault.get('id') or 'conclusion'}（{component_hint}）")
+    if not unresolved:
+        try:
+            attach_trace_counts(labelled, args.api_base or os.environ.get('WITTY_API_BASE'), args.trace_stats)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+    labelled_path.write_text(json.dumps(labelled, ensure_ascii=False, indent=2)+'\n')
     if unresolved:
         print(f"故障 {', '.join(unresolved)} 需要补齐故障分类。"
               f"请查看 {labelled_path}，从 log_label.json 为已选组件补选类型，"

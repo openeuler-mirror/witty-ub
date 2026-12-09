@@ -15,6 +15,12 @@ FROM openeuler/openeuler:24.03-lts-sp4 AS repo
 
 ARG REPO_URL
 
+ENV WITTY_REPORT_RENDERER=/usr/share/witty-ub/report-renderer/scripts/render_report.py \
+    WITTY_LABEL_TAXONOMY_FILE=/usr/share/witty-ub/report-renderer/references/log_label.json
+
+# Detect an RPM repository that still ships the older classifier seed.
+COPY witty_ub_diagnostician/skills/case-matching/assets/default_label_policy/manifest.json /usr/share/witty-ub/expected-classifier-manifest.json
+
 LABEL maintainer="witty-ub"
 
 # Disable update repos: their remote metadata may drift (checksum mismatch);
@@ -38,9 +44,13 @@ RUN yum install -y witty-ub-backend && \
     yum clean all && \
     rm -rf /var/cache/yum
 
-RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
+RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/classifier-runtime/assets/default_label_policy/manifest.json && \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
     'import default_matching; print(default_matching.verify_packaged_assets())' && \
-    /var/witty-ub/latency/.venv/bin/python -c 'import sklearn'
+    /var/witty-ub/latency/.venv/bin/python -c 'import sklearn' && \
+    grep -Fq /report_trace_counts /var/witty-ub/latency/routers/stats.py && \
+    install -D -m 0644 /var/witty-ub/builtin-reports/builtin-diagnostic-reports.zip /usr/share/witty-ub/builtin-reports/reports.zip && \
+    cp -a /var/witty-ub/data /usr/share/witty-ub/data
 
 RUN mkdir -p /var/witty-ub/latency/file/file_upload \
     /var/witty-ub/latency/file/file_parse_result \
@@ -92,8 +102,11 @@ FROM repo AS frontend
 LABEL description="Witty-UB frontend image (RPM, Nginx + OpenCode)"
 
 RUN yum install -y witty-ub-web gettext nodejs npm python3-jinja2 curl libstdc++ && \
+    cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/manifest.json && \
+    test -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/diagnostic-report-generation/scripts/report_trace_counts.py && \
     yum clean all && \
-    rm -rf /var/cache/yum
+    rm -rf /var/cache/yum && \
+    rm -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/report_observations.json.gz
 
 RUN mkdir -p /etc/witty-ub/web \
     /run/witty-ub-web \
@@ -135,12 +148,17 @@ LABEL description="Witty-UB: Fault localization tool using RPM package"
 # Install witty-ub meta package (pulls in backend/web/manager subpackages)
 RUN yum install -y witty-ub gettext nodejs npm python3-jinja2 curl libstdc++ && \
     yum clean all && \
-    rm -rf /var/cache/yum
+    rm -rf /var/cache/yum && \
+    rm -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/report_observations.json.gz
 
 # Create additional directories if not created by RPM
-RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
+RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/classifier-runtime/assets/default_label_policy/manifest.json && \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
     'import default_matching; print(default_matching.verify_packaged_assets())' && \
-    /var/witty-ub/latency/.venv/bin/python -c 'import sklearn'
+    /var/witty-ub/latency/.venv/bin/python -c 'import sklearn' && \
+    grep -Fq /report_trace_counts /var/witty-ub/latency/routers/stats.py && \
+    install -D -m 0644 /var/witty-ub/builtin-reports/builtin-diagnostic-reports.zip /usr/share/witty-ub/builtin-reports/reports.zip && \
+    cp -a /var/witty-ub/data /usr/share/witty-ub/data
 
 RUN mkdir -p /var/witty-ub/latency/file/file_upload \
     /var/witty-ub/latency/file/file_parse_result \

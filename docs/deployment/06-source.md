@@ -106,7 +106,7 @@ deploy/host/run_backend.sh
 仓库在 `data/builtin-reports/` 内置一份定界报告压缩包。后端健康后执行：
 
 ```bash
-bash deploy/host/import_builtin_reports.sh          # 按需导入；压缩包未变化则跳过
+bash deploy/host/import_builtin_reports.sh          # 首次安装或数据库清空后导入
 bash deploy/host/import_builtin_reports.sh --force  # 重新导入
 ```
 

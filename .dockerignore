@@ -10,14 +10,14 @@ build/
 *.a
 
 # Node modules
-node_modules/
+**/node_modules/
 dist/
 
 # Python
-__pycache__
+**/__pycache__
 *.pyc
 *.pyo
-.venv/
+**/.venv/
 *.egg-info/
 
 # IDE
@@ -52,6 +52,16 @@ hack/
 .opencode/
 .trae/
 skills/
+
+# Local deployment state
+.deploy-logs/
+.deploy-run/
+deploy/pg.passwd
+deploy/.rag-secrets/
+deploy/.rag-runtime/
+**/experience.db*
+**/tokenizer/libsimple
+**/tokenizer/simple-src/
 
 # Deploy artifacts (spec files, etc.)
 packaging/systemd/

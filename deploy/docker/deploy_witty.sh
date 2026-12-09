@@ -675,10 +675,9 @@ fi
 # ============================================================
 # witty-ub 镜像候选列表（按优先级从高到低，tag 跟随部署角色）
 # ============================================================
-declare -a WITTY_IMAGE_CANDIDATES=(
-    "hub-harbor.oepkgs.net/neocopilot/witty-ub:${ROLE_TAG}"
-    "witty-ub:${ROLE_TAG}"
-)
+LOCAL_ROLE_IMAGE="witty-ub:${ROLE_TAG}"
+HARBOR_ROLE_IMAGE="hub-harbor.oepkgs.net/neocopilot/witty-ub:${ROLE_TAG}"
+WITTY_IMAGE_CANDIDATES=("$HARBOR_ROLE_IMAGE" "$LOCAL_ROLE_IMAGE")
 
 # ============================================================
 # 主流程
@@ -720,7 +719,7 @@ if [ -n "$SELECTED_IMAGE" ]; then
 else
     # 先看本地有没有可用的 witty-ub 镜像
     log_info "Checking local images for witty-ub ..."
-    for image in "${WITTY_IMAGE_CANDIDATES[@]}"; do
+    for image in "$LOCAL_ROLE_IMAGE" "$HARBOR_ROLE_IMAGE"; do
         if docker image inspect "$image" &>/dev/null; then
             log_ok "Found local image: ${image}"
             SELECTED_IMAGE="$image"
@@ -771,7 +770,8 @@ if [ "$ROLE" = "frontend" ]; then
     if docker run --rm --entrypoint /bin/bash "$SELECTED_IMAGE" -c \
         'test -f /etc/witty-ub/web/nginx.conf.template &&
          test -d /var/witty-ub/web &&
-         test -f /var/witty-ub/witty_ub_diagnostician/.opencode/opencode.json'; then
+         test -f /var/witty-ub/witty_ub_diagnostician/.opencode/opencode.json &&
+         test -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/diagnostic-report-generation/scripts/report_trace_counts.py'; then
         log_ok "Nginx template, web assets and agent config verified"
     else
         log_error "Image is missing Nginx template, web assets or agent config"
@@ -783,6 +783,7 @@ else
          test -f /var/witty-ub/data/ubsocket/ubsocket_failure_mode.json &&
          test -f /var/witty-ub/data/umq/umq_failure_mode.json &&
          test -f /var/witty-ub/data/urma/urma_failure_mode.json &&
+         grep -Fq /report_trace_counts /var/witty-ub/latency/routers/stats.py &&
          test -f /var/witty-ub/classifier-runtime/scripts/default_matching.py &&
          test -f /var/witty-ub/classifier-runtime/assets/default_label_policy/numeric_classifier.json.gz &&
          /var/witty-ub/latency/.venv/bin/python -c "import sklearn"'; then

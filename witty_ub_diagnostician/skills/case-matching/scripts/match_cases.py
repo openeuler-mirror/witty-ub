@@ -29,10 +29,6 @@
   召回改为"宽召回"：按 operation + fault_type + kb_id（可选）拉回候选，不再
   依赖服务端"至少一个信号精确命中"（v1 口径）；相似度由本脚本软打分决定。
   score_norm = Σ(命中特征 base×share) / Σ(全部查询特征 base×share)，0~1。
-  宽召回后剔除一级标签为 Coordinator故障 / UB管控面故障 的候选（LOO 全量评估
-  实证：这类候选在软打分维度与 Worker/硬件报告高度重叠、吸走 top1 位置，而
-  对应查询报告本身判别特征不足，保留 C 候选只引入干扰），不参与软打分与投票。
-
   宽召回改为"拉全"（v2.6）：按过滤头翻页收满服务端返回的全部候选，不再受单页
   page_cnt 上限截断。原因是宽召回请求不带匹配信号，服务端对零信号查询按
   (confidence, hit_count, updated_at) 排序返回——与查询内容无关，单页截断只会
@@ -123,12 +119,6 @@ SOFT_WEIGHT: dict[str, float] = {
 # 1112 文档集 LOO 复评（margin=0.05）：关闭后 top1 70.1%→71.6%、K4 70.6%→72.2%，
 # 与「全量池」口径一致。开启（--operation-filter）则复刻旧的服务端硬过滤。
 OPERATION_FILTER_ENABLED = False
-
-# 生产候选排除：Coordinator/UB管控面 一级标签的案例不进入候选集合。
-# LOO 全量评估（120 报告 / 126 案例）实证：这两类候选在软打分维度与 Worker/硬件
-# 报告高度重叠、吸走 top1（保留时不含C top1=63.4%，剔除后 68.3%）；且 C 类查询
-# 报告本身判别特征不足、label_vote 几乎全 miss，保留 C 候选只引入干扰。
-EXCLUDED_FIRST_LEVEL_LABELS: tuple[str, ...] = ("Coordinator故障", "UB管控面故障")
 
 # 「业务故障/误操作故障-KVCache使用问题」硬判定。查询侧错误码一旦命中 MISOPERATION_FAULT_CODES，
 # 本次故障即锁定为 业务故障/误操作故障-KVCache使用问题，并只召回该标签的案例，不再与其他类别竞争。
@@ -754,23 +744,6 @@ def _search_all(api_base: str, query: dict, timeout: int, source: str = SOURCE_L
     return {"total": total, "matches": collected}
 
 
-def _exclude_control_plane(matches: list[dict]) -> tuple[list[dict], int]:
-    """从宽召回结果中剔除 Coordinator/UB管控面 一级标签候选。
-
-    返回 (保留的候选, 剔除条数)。仅按 first_level_label 判，不影响其余候选；
-    first_level_label 为空/缺失的候选正常保留。
-    """
-    kept: list[dict] = []
-    dropped = 0
-    for match in matches:
-        case = match.get("case") or {}
-        if case.get("first_level_label") in EXCLUDED_FIRST_LEVEL_LABELS:
-            dropped += 1
-        else:
-            kept.append(match)
-    return kept, dropped
-
-
 def _case_stage_observations(case: dict, operation: str) -> dict | None:
     """Adapt stored bucket measurements to the report observation extractor."""
     snapshot = case.get("stage_features_json") or {}
@@ -1291,12 +1264,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    matches, dropped = _exclude_control_plane(payload["matches"])
-    if dropped:
-        print(
-            f"已剔除 {dropped} 条 Coordinator/UB管控面 候选（不参与软打分与投票）；"
-            f"API total={payload['total']}，实际候选 {len(matches)} 条"
-        )
+    matches = payload["matches"]
     if misoperation_codes and not matches:
         print(
             f"案例库暂无 {MISOPERATION_FIRST_LEVEL}/{MISOPERATION_SECOND_LEVEL} 案例，"
@@ -1390,7 +1358,7 @@ def main(argv: list[str] | None = None) -> int:
                     "soft_features": scoring_soft,
                     "mami_scan": scoring_soft.get("mami"),
                     "api_total": payload["total"],
-                    "excluded_control_plane": dropped,
+                    "excluded_control_plane": 0,
                     "candidates": rows,
                     "knowledge_candidates": result['knowledge_candidates'],
                     "label_vote": vote,

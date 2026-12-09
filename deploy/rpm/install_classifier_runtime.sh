@@ -27,3 +27,4 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$target_runtime/scripts" python3 -S - <<'P
 import default_matching as runtime
 print(f'Classifier runtime resources verified: {runtime.verify_packaged_assets()} ({runtime.ASSETS})')
 PY
+rm -f "$target_runtime/assets/default_label_policy/report_observations.json.gz"

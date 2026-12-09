@@ -11509,6 +11509,7 @@ const statusLabel = (s: string) => {
     pending: '待解析',
     running: '解析中',
     retrying: '正在重试',
+    deleting: '正在删除',
     cancelled: '已取消',
     successful: '解析成功',
     failed: '解析失败',
@@ -11524,6 +11525,7 @@ const statusBadgeClass = (s: string) => {
     pending: 'status-pending',
     running: 'status-running',
     retrying: 'status-retrying',
+    deleting: 'status-cancelled',
     cancelled: 'status-cancelled',
     successful: 'status-successful',
     failed: 'status-failed',
@@ -11542,7 +11544,9 @@ const getDetailedLogFileTask = (file: LogFileModel) => file.task
 
 const getLogFileOverallStatus = (file: LogFileModel) => file.overall_status
 
-const getLogFileDisplayStatus = getLogFileOverallStatus
+const deletingFileIds = reactive(new Set<string>())
+const getLogFileDisplayStatus = (file: LogFileModel) =>
+  deletingFileIds.has(file.id) ? 'deleting' : getLogFileOverallStatus(file)
 
 const clampProgress = (value: number) => Math.min(100, Math.max(0, value))
 
@@ -11647,6 +11651,7 @@ const getTaskAxisTotalS = (file: LogFileModel): number => getTaskTimeline(file)?
 const getTimelineLegend = (file: LogFileModel) => collectTimelineLegend(getTaskTimeline(file))
 
 const getLogFileProgress = (file: LogFileModel) => {
+  if (getLogFileDisplayStatus(file) === 'deleting') return 100
   const overallProgress = Number(file.overall_progress)
   if (Number.isFinite(overallProgress)) {
     return clampProgress(overallProgress)
@@ -11719,16 +11724,15 @@ const humanizeLogFileProgressMessage = (message: string): string => {
 }
 
 const getLogFileProgressMessage = (file: LogFileModel) => {
-  if (getLogFileDisplayStatus(file) === 'retrying') {
-    return '正在重试'
-  }
+  const status = getLogFileDisplayStatus(file)
+  if (status === 'deleting' || status === 'retrying') return statusLabel(status)
   const latestProgress = getLatestProgressReport(file)
   const progressMessage = latestProgress?.message?.trim()
   if (progressMessage) return humanizeLogFileProgressMessage(progressMessage)
   const latestMilestone = getLatestLogFileTaskReport(file)
   const milestoneMessage = latestMilestone?.message?.trim()
   if (milestoneMessage) return humanizeLogFileProgressMessage(milestoneMessage)
-  return statusLabel(getLogFileDisplayStatus(file))
+  return statusLabel(status)
 }
 
 const getLogFileFailureReason = (file: LogFileModel) => {
@@ -11750,13 +11754,13 @@ const getLogFileFailureReasonLabel = (file: LogFileModel) => {
 }
 
 const shouldShowLogFileProgress = (file: LogFileModel) =>
-  Boolean(file.task || getLogFileOverallStatus(file))
+  Boolean(file.task || getLogFileDisplayStatus(file))
 
 const getLogFileProgressClass = (file: LogFileModel) => {
   const status = getLogFileDisplayStatus(file)
   if (status === 'failed') return 'failed'
   if (status === 'successful' || status === 'successful_pending_remove') return 'successful'
-  if (status === 'cancelled') return 'cancelled'
+  if (status === 'cancelled' || status === 'deleting') return 'cancelled'
   if (status === 'running' || status === 'retrying') return 'running'
   return 'pending'
 }
@@ -11816,11 +11820,14 @@ const getLogFileAnomalyCountClass = (file: LogFileModel) => {
 const getLogFileTraceFailureEventCountClass = (file: LogFileModel) =>
   (file.trace_failure_event_cnt ?? 0) > 0 ? 'anomaly-danger' : 'anomaly-ok'
 
+// Discard list snapshots that were requested before a successful local deletion.
+let logFileListRevision = 0
 const loadLogFiles = async (
   kbId: string,
   pageNum = logFilesPage.value,
   options: { silent?: boolean } = {},
 ) => {
+  const revision = logFileListRevision
   if (!options.silent) {
     isLogFilesLoading.value = true
   }
@@ -11836,7 +11843,7 @@ const loadLogFiles = async (
         }),
       },
     )
-    if (selectedAssetId.value !== kbId) return
+    if (selectedAssetId.value !== kbId || revision !== logFileListRevision) return
     const nextTotal = result.total ?? 0
     const nextPageCount = Math.max(1, Math.ceil(nextTotal / logFilesPageSize))
 
@@ -11870,7 +11877,7 @@ const loadLogFiles = async (
       selectedLogFileId.value = null
     }
   } catch {
-    if (selectedAssetId.value !== kbId) return
+    if (selectedAssetId.value !== kbId || revision !== logFileListRevision) return
     if (!options.silent) {
       logFiles.value = []
       logFilesTotal.value = 0
@@ -12293,9 +12300,8 @@ const refreshLogFile = async (fileId: string) => {
   }
 }
 
-const deletingFileIds = reactive(new Set<string>())
-
 const deleteLogFile = async (logFileId: string) => {
+  const kbId = selectedAssetId.value
   const logFile = logFiles.value.find((file) => getLogFileId(file) === logFileId)
   const logFileName = logFile?.name?.trim() || logFileId
   if (
@@ -12311,6 +12317,8 @@ const deleteLogFile = async (logFileId: string) => {
     await request<{ log_file_ids: string[] }>(`/log_file/${logFileId}`, {
       method: 'DELETE',
     })
+    if (selectedAssetId.value !== kbId) return
+    logFileListRevision++
 
     // 直接从列表中移除被删除的文件，避免重新加载整个列表
     const index = logFiles.value.findIndex((f) => f.id === logFileId)

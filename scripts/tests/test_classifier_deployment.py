@@ -45,19 +45,28 @@ rt.model_registry.atomic_json(rt.model_registry.model_root()/'active.json',{'ver
 print(json.dumps({'version':result['version'],'samples':result['sample_count']}))
 '''], env=env, cwd=tmp_path)
     published = json.loads(result.stdout)
-    assert published['samples'] > 400
+    # Only sources with verified reference cases train before any local cases are imported.
+    assert published['samples'] == 486
     agent_scripts = tmp_path / 'frontend/skills/case-matching/scripts'
     shutil.copytree(SKILL / 'scripts', agent_scripts, ignore=shutil.ignore_patterns('__pycache__'))
     agent = run([sys.executable, '-S', '-c', '''
+import os
+from pathlib import Path
 import default_matching as rt,json
 model=rt.asset('numeric_classifier')
+bundled=rt.asset('numeric_classifier',Path(os.environ['WITTY_DIR'])/'classifier-runtime/assets/default_label_policy')
+for field in ('schema_version','kind','view'):
+    assert model[field]==bundled[field]
+for field in ('feature_version','view','config'):
+    assert model['metadata'][field]==bundled['metadata'][field]
 context=rt.unknown_context()
-key=model['feature_names'][0].removeprefix('mined2:numeric_units:')
-context['families']['numeric_units']={key:1.}
+prefix='mined2:templates:'
+key=next(name for name in model['feature_names'] if name.startswith(prefix))
+context['families']['templates'][key.removeprefix(prefix)]=1.
 profile={'schema_version':'legacy-evidence-v1','status_codes':[],'failure_mode_ids':[],
          'latency_components':[],'operation':'GET','log_semantic_profile':{}}
 result=rt.match(profile,context=context)
-assert result['decision']['method']=='numeric_units_classifier'
+assert result['decision']['method']=='all_context_classifier'
 print(json.dumps(result['decision']))
 '''], env={**env, 'PYTHONPATH': str(agent_scripts)}, cwd=tmp_path)
     assert json.loads(agent.stdout)['model_id'] == published['version']
@@ -69,9 +78,13 @@ def test_reinstall_seed_does_not_overwrite_published_state(tmp_path):
     models.mkdir()
     marker = models / 'active.json'
     marker.write_text('{"version":"trained"}')
+    old_snapshot = target/'assets/default_label_policy/report_observations.json.gz'
+    old_snapshot.parent.mkdir(parents=True)
+    old_snapshot.touch()
     for _ in range(2):
         run(['bash', str(ROOT / 'deploy/rpm/install_classifier_runtime.sh'), str(SKILL), str(target)])
     assert marker.read_text() == '{"version":"trained"}'
+    assert not old_snapshot.exists()
 
 
 def test_source_and_installed_seed_predict_with_a_nonnumeric_feature(tmp_path):
@@ -82,9 +95,14 @@ def test_source_and_installed_seed_predict_with_a_nonnumeric_feature(tmp_path):
 import default_matching as rt
 model = rt.asset('numeric_classifier')
 assert model['view'] == 'all_context_v2'
-assert set(model['classes']) == set(rt.COMPONENT_LABELS)
+assert set(model['classes']) == set(rt.load_file(str(rt.ASSETS/'manifest.json'))['class_counts'])
+assert set(model['classes']) <= set(rt.COMPONENT_LABELS)
 assert model['metadata']['training_reports'] == 537
 assert rt.verify_packaged_assets() == model['metadata']['model_id']
+bank = rt.asset('cosine_bank', rt.ASSETS)
+assert len({s['report_observation_key'] for s in bank['sources']}) == 537
+assert len({c['source_id'] for c in bank['cases']}) == 486
+assert not (rt.ASSETS/'report_observations.json.gz').exists()
 context = rt.unknown_context()
 prefix = 'mined2:templates:'
 feature = next(name for name in model['feature_names'] if name.startswith(prefix))

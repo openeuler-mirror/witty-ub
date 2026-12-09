@@ -5,6 +5,13 @@ ARG BASE_IMAGE=witty-ub-base:latest
 ARG BASE_IMAGE_BACKEND=witty-ub-base-backend:latest
 ARG BASE_IMAGE_FRONTEND=witty-ub-base-frontend:latest
 
+# Backend and all-in-one images share the same verified seed.
+FROM ${BASE_IMAGE} AS classifier-runtime
+COPY witty_ub_diagnostician/skills/case-matching/scripts/ /var/witty-ub/classifier-runtime/scripts/
+COPY witty_ub_diagnostician/skills/case-matching/assets/ /var/witty-ub/classifier-runtime/assets/
+RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
+    'import default_matching; print(default_matching.verify_packaged_assets())'
+
 # ============================================
 # Stage 1: Build C++ binaries (based on All-in-One base, which has the toolchain)
 # ============================================
@@ -34,10 +41,7 @@ LABEL maintainer="witty-ub"
 LABEL description="Witty-UB backend image (FastAPI + C++ diagnosis tools)"
 
 # Backend owns its classifier runtime; it does not require the frontend Agent bundle.
-COPY witty_ub_diagnostician/skills/case-matching/scripts/ /var/witty-ub/classifier-runtime/scripts/
-COPY witty_ub_diagnostician/skills/case-matching/assets/ /var/witty-ub/classifier-runtime/assets/
-RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
-    'import default_matching; print(default_matching.verify_packaged_assets())'
+COPY --from=classifier-runtime /var/witty-ub/classifier-runtime/ /var/witty-ub/classifier-runtime/
 # Refresh ML dependencies even when building on an older cached base image.
 RUN /var/witty-ub/latency/.venv/bin/pip install --no-cache-dir \
     --index-url https://repo.huaweicloud.com/repository/pypi/simple/ 'scikit-learn>=1.5,<2.0'
@@ -172,10 +176,7 @@ LABEL description="Witty-UB: Fault localization tool for superpods with Lingqu(U
 # Built-in report import renders through the report-generation Skill, and the
 # archive ships in the image so a new image replaces the packaged reports.
 # Backend owns its classifier runtime; it does not require the frontend Agent bundle.
-COPY witty_ub_diagnostician/skills/case-matching/scripts/ /var/witty-ub/classifier-runtime/scripts/
-COPY witty_ub_diagnostician/skills/case-matching/assets/ /var/witty-ub/classifier-runtime/assets/
-RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
-    'import default_matching; print(default_matching.verify_packaged_assets())'
+COPY --from=classifier-runtime /var/witty-ub/classifier-runtime/ /var/witty-ub/classifier-runtime/
 # Refresh ML dependencies even when building on an older cached base image.
 RUN /var/witty-ub/latency/.venv/bin/pip install --no-cache-dir \
     --index-url https://repo.huaweicloud.com/repository/pypi/simple/ 'scikit-learn>=1.5,<2.0'

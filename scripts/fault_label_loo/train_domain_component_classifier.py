@@ -8,11 +8,11 @@ import json
 from pathlib import Path
 
 import eval_domain_component_loo as evaluation
+import default_matching
 import loo_support as io
-import portable_classifier
 from prepare_domain_component_loo import file_sha
 from score_domain_component_loo import read_targets
-from threadpoolctl import threadpool_limits
+
 
 VIEW = 'all_context_v2'
 
@@ -43,18 +43,14 @@ def train(run, reports_root, out, model_id):
     features = [evaluation.v6.vector(VIEW, row['base'], row['context']) for row in reports]
     config = {'C': plan['views'][VIEW], 'selection': 'none', 'class_weight': None}
     print(f'Fitting {VIEW} on all {len(reports)} reports', flush=True)
-    training = evaluation.v6.training
-    with threadpool_limits(limits=1):
-        fitted = training.fit(features, truths, config)
-        model = training.export(fitted, VIEW, config)
-        expected = [evaluation.prediction(label)['component'] for label in training.predict(fitted, features)]
-
-    # The report runtime maps the predicted component to its unique taxonomy domain.
-    model['classes'] = [evaluation.prediction(label)['component'] for label in model['classes']]
-    if len(set(model['classes'])) != len(model['classes']):
-        raise ValueError('Runtime classification requires a unique domain per component')
-    if expected != [portable_classifier.predict(model, vector)['label'] for vector in features]:
-        raise ValueError('Portable predictions differ from the fitted estimator')
+    components = [[evaluation.prediction(label)['component'] for label in labels] for labels in truths]
+    model = default_matching.family_training.fit(features, components, config)
+    corpus_sha = default_matching.training_corpus_digest([
+        {'log_content_sha256': default_matching.digest(sorted(file['sha256'] for file in row['log_files']))
+         if row['log_files'] else None,
+         'vector': vector, 'labels': [evaluation.prediction(label)['component'] for label in labels]}
+        for row, vector, labels in zip(reports, features, truths)
+    ])
     model['metadata'].update(
         model_id=model_id, training_reports=len(reports),
         training_source_ids=[row['source_id'] for row in reports],
@@ -62,9 +58,11 @@ def train(run, reports_root, out, model_id):
         class_counts=dict(Counter(evaluation.prediction(label)['component']
                                   for labels in truths for label in labels)),
         observations_sha256=plan['observations_sha256'], gt_sha256=plan['gt_labels']['sha256'],
+        training_corpus_sha256=corpus_sha,
         taxonomy_sha256=plan['taxonomy']['sha256'], independent_test_score=None,
         purpose='Report-level full-data deployment classifier',
     )
+    default_matching.validate_model(model)
     out.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(out, 'wt', encoding='utf-8', compresslevel=9) as stream:
         json.dump(model, stream, ensure_ascii=False, allow_nan=False)

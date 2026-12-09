@@ -16,14 +16,29 @@ import fixed_matching
 import mined_log_features_v2 as extraction
 import portable_classifier
 import model_registry
+import peer_activity
+import software_evidence
+import family_training
 
 POLICY='numeric-units-classifier-cosine-fallback-v1'
 ASSETS=Path(__file__).resolve().parents[1]/'assets/default_label_policy'
 CLASSIFIER_METHODS = {'numeric_units': 'numeric_units_classifier', 'all_context_v2': 'all_context_classifier'}
-COMPONENT_LABELS = (*feature_vectors.LABELS, 'URMA故障', 'UDMA故障')
+COMPONENT_LABELS = feature_vectors.COMPONENT_LABELS
 
 
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def training_corpus_digest(sources):
+    """Bind the effective training corpus to log content, features and component labels."""
+    rows = {}
+    for source in sources:
+        content = source.get('log_content_sha256')
+        labels = source.get('labels')
+        if not content or not labels or content in rows:
+            return None
+        rows[content] = [digest(source['vector']), sorted(set(labels))]
+    return digest(rows) if rows else None
 
 
 @lru_cache(maxsize=8)
@@ -36,7 +51,8 @@ def load_file(path,expected_sha=None):
 
 def asset(kind,assets_dir=None):
     directory=Path(assets_dir) if assets_dir is not None else model_registry.active_directory() or ASSETS
-    manifest=load_file(str(directory/'manifest.json'))
+    # Packaged assets can be refreshed in place. Cache the payloads by their verified hash.
+    manifest=json.loads((directory/'manifest.json').read_bytes())
     if manifest.get('feature_version',extraction.VERSION)!=extraction.VERSION:
         raise ValueError('Runtime asset feature version mismatch')
     for name,expected in manifest.get('extractor_sha256',{}).items():
@@ -62,9 +78,24 @@ def identities(payload):
     return sorted(set(values))
 
 
-def observe(payload,log_dir=None):
+def report_observation_key(payload):
+    """Bind frozen features to both the source identity and the report evidence."""
+    return digest([identities(payload), fixed_matching.extract_report(payload)[:2]])
+
+
+_SCAN_LOG_DIR = object()
+
+
+def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR):
     profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
     context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
+    witness = peer_activity.scan(log_dir)[0] if peer_witness is _SCAN_LOG_DIR else peer_witness
+    if witness:
+        context['peer_activity'] = witness
+    if software_witness is _SCAN_LOG_DIR:
+        software_witness, = software_evidence.scan(log_dir, [software_evidence.report_anchors(payload)])
+    if software_witness:
+        context['software_evidence'] = software_witness
     return profile,structured,raw,context
 
 
@@ -78,8 +109,7 @@ def validate_model(model):
     rows=1 if len(classes)==2 else len(classes)
     if len(weights)!=rows or len(intercept)!=rows or any(len(w)!=len(names) for w in weights):
         raise ValueError('Invalid numeric classifier dimensions')
-    allowed_labels = feature_vectors.LABELS if view == 'numeric_units' else COMPONENT_LABELS
-    if len(classes)<2 or len(set(classes))!=len(classes) or not set(classes)<=set(allowed_labels):
+    if len(classes)<2 or len(set(classes))!=len(classes) or not set(classes)<=set(COMPONENT_LABELS):
         raise ValueError('Classifier label scope mismatch')
     if any(not math.isfinite(v) for w in weights for v in w) or any(not math.isfinite(v) for v in intercept):
         raise ValueError('Invalid numeric classifier coefficients')
@@ -89,17 +119,27 @@ def verify_packaged_assets():
     """Check the packaged hashes and schemas without consulting the active registry."""
     model = asset('numeric_classifier', ASSETS)
     validate_model(model)
-    if asset('cosine_bank', ASSETS)['schema_version'] != cosine_matching.VERSION:
+    bank = asset('cosine_bank', ASSETS)
+    if bank['schema_version'] != cosine_matching.VERSION:
         raise ValueError('Unsupported cosine reference bank')
+    manifest = json.loads((ASSETS/'manifest.json').read_bytes())
+    sources = bank['sources']
+    keys = {source.get('report_observation_key') for source in sources}
+    if None in keys or len(keys) != len(sources) or len(keys) != manifest['files']['cosine_bank']['reports']:
+        raise ValueError('Incomplete packaged report observations')
+    reference_ids = {case['source_id'] for case in bank['cases']}
+    source_ids = {source['source_id'] for source in sources}
+    if len(source_ids) != len(sources) or not reference_ids <= source_ids or len(reference_ids) != manifest['reference_reports']:
+        raise ValueError('Invalid packaged K4 reference sources')
     return model['metadata'].get('model_id')
 
 
-def _predict_classifier(model, features, known_features):
+def _predict_classifier(model, features, known_features, scope='report'):
     decision=portable_classifier.predict(model,features)
     model_id=model['metadata'].get('model_id') or 'external-'+digest({
         'weights':model['coefficients'],'intercept':model['intercept']})[:12]
     view = model['view']
-    decision.update(method=CLASSIFIER_METHODS[view], model_id=model_id, model_scope='report')
+    decision.update(method=CLASSIFIER_METHODS[view], model_id=model_id, model_scope=scope)
     feature_count_field = 'known_numeric_features' if view == 'numeric_units' else 'known_classifier_features'
     decision[feature_count_field] = len(known_features)
     return decision
@@ -143,15 +183,41 @@ def rank_knowledge(query, references, cases, decision, excluded_sources=(), quer
     return [row for row in rows if row['score_norm'] > 0]
 
 
-def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_identities=()):
-    """Look for agreement from distinct sources with the same observed failure mode."""
+def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_identities=(), query_vector=None):
+    """Predict the second-level label from concept-key cosine similarity within the
+    component selected by the model; fall back to same-mode case consensus."""
     if not allowed_labels:
         return {'label': None, 'reason': 'no_allowed_second_level_labels'}
+    first = matched['decision']['label']
+    concept_keys = [key for key, value in (query_vector or {}).items()
+                    if value and key.startswith('query:semantic:C:')]
+    if len(concept_keys) >= 2:
+        references = {'schema_version': cosine_matching.VERSION, 'sources': [], 'cases': []}
+        reference_cases = [case for case in cases or [] if case.get('status') == 'confirmed'
+                           and case.get('label') == first and case.get('second_level_label') in allowed_labels]
+        if reference_cases:
+            rows, _ = cosine_matching.rank(query_vector, references, reference_cases, (),
+                                           tuple(query_identities), labels={first},
+                                           require_shared_evidence=False,
+                                           key_prefixes=('query:semantic:C:',))
+            rows = [row for row in rows if row['score_norm'] > 0]
+            # Guard: a single shared concept key makes every candidate score 1.0, so an
+            # unresolved tie must fall back to the mode-consensus path instead.
+            if len(rows) >= 2 and rows[0]['score_norm'] <= rows[1]['score_norm']:
+                rows = []
+            if rows:
+                label = rows[0]['second_level_label']
+                support = []
+                for row in rows:
+                    if row['second_level_label'] != label:
+                        break
+                    support.append(row['case_id'])
+                return {'label': label, 'supporting_case_ids': support,
+                        'reason': 'concept_key_similarity'}
     modes = {mode for mode in fault_modes if re.fullmatch(baseline_matching.MODE_PART, mode)}
     if not modes:
         return {'label': None, 'reason': 'no_fault_failure_mode'}
 
-    first = matched['decision']['label']
     eligible = {case['id']: case for case in cases or [] if case.get('status') == 'confirmed'
                 and case.get('label') == first and case.get('second_level_label') in allowed_labels}
     query_identities = set(query_identities)
@@ -184,7 +250,8 @@ def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_iden
 
 def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,references=None,
           query_identities=(),excluded_sources=(),allow_classifier=True,fallback_reason=None,assets_dir=None,
-          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False):
+          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False,
+          scope='report',report_log_content_sha256=None):
     baseline_matching.validate_profile(profile)
     # Pin both assets once per prediction; an atomic activation cannot mix bundles.
     if assets_dir is None:assets_dir=model_registry.active_directory() or ASSETS
@@ -214,7 +281,8 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     hashes=sorted(f['sha256'] for f in context.get('provenance',{}).get('files',[]))
     fingerprint=digest(hashes) if hashes else None
     for source in references['sources']:
-        if fingerprint and source.get('log_content_sha256')==fingerprint:excluded.add(source['source_id'])
+        source_hash = source.get('log_content_sha256')
+        if source_hash and source_hash in (fingerprint, report_log_content_sha256):excluded.add(source['source_id'])
         if set(query_identities)&set(source.get('identity',[])):excluded.add(source['source_id'])
     base=cosine_matching.observed_vector(profile,structured,raw)
     all_features=extraction.vector('all_context_v2',base,context)
@@ -248,7 +316,14 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
             elif not known:
                 reason = f'{reason_prefix}_features_unknown_to_model'
             else:
-                decision = _predict_classifier(model, features, known)
+                decision = _predict_classifier(model, features, known, scope)
+                if classifier_view == 'all_context_v2' and model['metadata'].get('family_weights') == family_training.WEIGHTS:
+                    ranked = sorted(decision['scores'], key=decision['scores'].get, reverse=True)
+                    override = peer_activity.select_override(ranked, context.get('peer_activity'))
+                    if override:
+                        method, witness = override
+                        decision.update(label='硬件故障', classifier_label='Worker故障',
+                                        override_method=method, peer_activity=witness)
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as error:
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:
@@ -256,11 +331,24 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     if mami_hit and mami_weight:
         decision=dict(retrieval);decision.update(method='mami_fused_cosine_k4',mami_applied=True,
                                                   mami_weight=mami_weight,fallback_reason='mami_fusion')
+    elif decision.get('override_method') == 'two_target_retry_recovery' and retrieval['label'] == 'OS故障':
+        template_rows, _ = cosine_matching.rank(
+            all_features, references, cases, excluded, query_identities, key_prefixes=('mined2:templates:',),
+        )
+        template_vote = cosine_matching.decide(template_rows)
+        decision['template_k4'] = {key: template_vote[key] for key in
+                                   ('label', 'vote_method', 'distribution', 'supporting_case_ids')}
+        if template_vote['label'] == 'OS故障':
+            decision.update(label='OS故障', override_method='two_target_retry_os_consensus')
     used_classifier = decision['method'] in CLASSIFIER_METHODS.values()
+    if (decision['method'] == CLASSIFIER_METHODS['all_context_v2']
+            and model['metadata'].get('family_weights') == family_training.WEIGHTS):
+        software_evidence.apply(decision, context.get('software_evidence') or {})
     decision.update(policy=POLICY,fallback_used=not used_classifier)
     disagreement=bool(used_classifier and retrieval['label'] and
                       decision['label']!=retrieval['label'])
     result = {'policy':POLICY,'engine':POLICY,'decision':decision,'retrieval_decision':retrieval,'candidates':rows,
+        'query_features':all_features,
         'knowledge_candidates':rank_knowledge(all_features,references,knowledge_cases,decision,
                                              excluded,query_identities),
         'fallback_used':decision['fallback_used'],'disagreement':disagreement,'excluded_source_ids':sorted(excluded),

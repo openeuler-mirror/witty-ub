@@ -101,6 +101,8 @@ bash deploy/host/deploy_frontend_exp.sh stop
 bash deploy/host/deploy_frontend_exp.sh uninstall   # 停服务 + 清理 /var/witty-ub/web-exp
 ```
 
+每次 `install` 会按锁文件安装依赖并重新构建当前源码。已有预构建的 `dist/` 时，可显式设置 `SKIP_BUILD=1` 直接部署该产物。
+
 环境变量：`WITTY_BACKEND_URL`、`WITTY_AGENT_URL`、`WITTY_WEB_EXP_PORT`（默认 8081）、
 `EXP_WEB_DIR`、`DEPLOY_PM=systemd|nohup`。
 

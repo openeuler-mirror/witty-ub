@@ -27,6 +27,8 @@ from prepare_domain_component_loo import fault_targets, file_sha, read_gzip
 FIELDS = ('domain', 'component', 'pair')
 METHODS = ('classifier', 'k4')
 FOLD_STATE = {}
+ACCURACY_POLICY = ('One prediction per report, compared against all its ground-truth labels. '
+                   'Exclude queries with Coordinator故障 among their true components from accuracy.')
 
 
 def target_label(fault):
@@ -140,13 +142,16 @@ def value_for(field, item):
 def metric(reports, records, method, field):
     support, predicted_counts, true_positive = Counter(), Counter(), Counter()
     confusion = defaultdict(Counter)
-    scored = 0
+    scored = accuracy_hits = abstentions = 0
     for report, record in zip(reports, records):
         truth = {value for fault in report['faults'] if (value := value_for(field, fault))}
         if not truth:
             continue
         selected = value_for(field, record[method]) if record[method] else None
-        scored += 1
+        if io.counts_toward_accuracy(fault.get('component') for fault in report['faults']):
+            scored += 1
+            accuracy_hits += selected in truth
+        abstentions += selected is None
         support.update(truth)
         confusion[' + '.join(sorted(truth))][selected or '<unknown>'] += 1
         if selected:
@@ -159,9 +164,8 @@ def metric(reports, records, method, field):
         count = support[label] + predicted_counts[label]
         per_label[label] = {'support': support[label], 'predicted': predicted_counts[label], 'hits': hits,
                             'f1': 2 * hits / count}
-    hits = true_positive.total()
-    return {'scored_reports': scored, 'hits': hits, 'accuracy': hits / scored if scored else None,
-            'predictions': predicted_counts.total(), 'abstentions': scored - predicted_counts.total(),
+    return {'scored_reports': scored, 'hits': accuracy_hits, 'accuracy': accuracy_hits / scored if scored else None,
+            'predictions': predicted_counts.total(), 'abstentions': abstentions,
             'macro_f1': sum(row['f1'] for row in per_label.values()) / len(per_label) if per_label else None,
             'per_label': per_label, 'confusion': dict(confusion)}
 
@@ -211,18 +215,19 @@ def write_csv(out, targets, results, metrics):
     with (out / 'predictions.csv').open('w', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
         writer.writerow(['report', 'scene', 'view', 'method', 'gt_faults', 'domain', 'component',
-                         'domain_hit', 'component_hit', 'pair_hit'])
+                         'domain_hit', 'component_hit', 'pair_hit', 'counts_toward_accuracy'])
         for view, records in results.items():
             for target, record in zip(targets, records):
                 expected = [{value_for(field, fault) for fault in target['faults']}
                             for field in FIELDS]
                 faults = json.dumps(target['faults'], ensure_ascii=False)
+                included = io.counts_toward_accuracy(f['component'] for f in target['faults'])
                 for method in METHODS:
                     selected = record[method] or {}
                     hits = [bool(selected) and value_for(field, selected) in truth
                             for field, truth in zip(FIELDS, expected)]
                     writer.writerow([target['source_id'], target['scene'], view, method, faults, selected.get('domain'),
-                                     selected.get('component'), *hits])
+                                     selected.get('component'), *(hits if included else [None] * len(FIELDS)), included])
 
 
 def verify_report_labels(out, reports, targets):
@@ -270,8 +275,7 @@ def run(observations, gt_labels, taxonomy, out, jobs):
             'targets': 'CSV 故障组件 and its corresponding domain in the diagnostic taxonomy',
             'gt_labels': {'path': str(gt_labels.resolve()), 'sha256': hashlib.sha256(gt_bytes).hexdigest()},
             'taxonomy': {'path': str(taxonomy.resolve()), 'sha256': hashlib.sha256(taxonomy_bytes).hexdigest()},
-            'scoring': 'One predicted pair per report. A hit matches any external CSV target for the field; '
-                       'a pair hit matches both fields on the same target.',
+            'scoring': ACCURACY_POLICY,
             'fold_exclusion': 'Held-out report, source aliases, and identical whole-log content',
             'views': v6.CONFIGS, 'observations_sha256': file_sha(observations),
             'source_sha256': {str(path): file_sha(path) for path in (

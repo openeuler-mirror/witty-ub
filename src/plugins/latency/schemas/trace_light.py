@@ -12,7 +12,7 @@ API 专用的请求/响应模型，不复用、不修改既有 schemas 文件中
 """
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from latency.schemas.parse_config import StrictRequestModel, TimeStr
 from latency.schemas.response import ResponseBase
@@ -321,6 +321,39 @@ class GetStageStatsResponse(ResponseBase):
 # ============================================================
 # 请求模型：/stats/* 单维度统计（批次 2，设计文档 §11.1）
 # ============================================================
+class ReportTraceScope(StrictRequestModel):
+    """报告的取数范围。未指定时间窗时读取整份日志。"""
+    model_config = ConfigDict(extra="forbid")
+    kb_id: str = Field(min_length=1)
+    source_log_ids: Optional[list[str]] = Field(default=None, min_length=1)
+    log_file: Optional[str] = Field(default=None, min_length=1, description="旧草稿的精确文件名")
+    operation: Optional[Literal["GET", "SET"]] = None
+    start_time: Optional[TimeStr] = None
+    end_time: Optional[TimeStr] = None
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if self.source_log_ids and self.log_file:
+            raise ValueError("日志 ID 和文件名只需提供一项")
+        if self.start_time and self.end_time and self.start_time >= self.end_time:
+            raise ValueError("end_time 必须晚于 start_time")
+        return self
+
+
+class ReportTraceCounts(BaseModel):
+    scope: ReportTraceScope
+    total_trace_cnt: int
+    fault_trace_cnt: int
+    latency_anomaly_trace_cnt: int
+    overlap_trace_cnt: int
+    time_range_start: Optional[str]
+    time_range_end: Optional[str]
+
+
+class ReportTraceCountsResponse(ResponseBase):
+    result: ReportTraceCounts
+
+
 class StatsDimensionRequest(StrictRequestModel):
     """单维度统计共用请求骨架（/stats/error_codes | /stats/pods | /stats/links）。
 

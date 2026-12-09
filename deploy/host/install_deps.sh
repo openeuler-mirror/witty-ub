@@ -26,12 +26,12 @@ install_system_deps() {
 
     local RPM_PKGS=(
         cmake gcc-c++ make
-        log4cplus-devel cpp-httplib sqlite-devel
+        log4cplus-devel cpp-httplib-devel sqlite-devel
         jsoncpp-devel tinyxml2-devel openssl-devel
         zlib-devel brotli-devel re2-devel
         postgresql postgresql-server
         python3 python3-pip
-        nodejs npm git curl nginx
+        nodejs npm git curl nginx tar xz
     )
 
     local APT_PKGS=(
@@ -43,7 +43,7 @@ install_system_deps() {
         python3 python3-pip python3-venv
         # 本机 nodejs 由 NodeSource 安装(Conflicts/Provides: npm, 自带 npm),
         # 发行版 npm 包无法共存, 故跳过这两个已满足的包。
-        git curl nginx
+        git curl nginx tar xz-utils
         libpam-systemd
     )
 
