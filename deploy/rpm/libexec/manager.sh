@@ -121,7 +121,7 @@ show_banner() {
 
 show_access_info() {
     local HOST_IP
-    HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}')" || HOST_IP=""
     echo ""
     echo "╔══════════════════════════════════════════════╗"
     echo "║  witty-ub 部署完成！（角色: ${WITTY_ROLE}）      "
@@ -155,7 +155,7 @@ install_backend() {
         return 1
     }
 
-    sync_pg_credentials
+    sync_pg_credentials || return 1
     prepare_classifier_runtime || return 1
 
     _info "配置 SELinux 后端标签（若已启用）..."
@@ -165,28 +165,13 @@ install_backend() {
 
     _info "启动 witty-ub-latency 服务..."
     systemctl daemon-reload 2>/dev/null || true
-    systemctl enable --now witty-ub-latency 2>/dev/null || {
+    systemctl enable witty-ub-latency && systemctl restart witty-ub-latency || {
         _err "witty-ub-latency 启动失败"
         return 1
     }
 
-    _info "等待后端启动（最多 60 秒，首次启动会自动建表）..."
-    local ok=0
-    for _ in $(seq 1 30); do
-        if curl --noproxy 127.0.0.1 -sf http://127.0.0.1:9772/health_check >/dev/null 2>&1; then
-            ok=1
-            break
-        fi
-        sleep 2
-    done
-    if [ "$ok" = "1" ]; then
-        _log "后端已就绪: http://127.0.0.1:9772/health_check"
-    else
-        _err "后端 60 秒内未通过健康检查"
-        _info "查看日志: sudo witty-ub manager logs"
-        _info "常见原因: PG 凭据不匹配 / 防火墙 / 端口被占用 / SELinux 安全策略"
-        return 1
-    fi
+    wait_backend_ready || return 1
+    import_builtin_reports
 }
 
 # 前端角色初始化: 依赖检查 → 写 web env → 渲染 nginx/Agent → 启动 web → 探测
@@ -308,15 +293,15 @@ main_deploy() {
 
     case "$WITTY_ROLE" in
     backend)
-        install_backend
+        install_backend || return 1
         ;;
     frontend)
-        install_frontend "$backend_url"
+        install_frontend "$backend_url" || return 1
         ;;
     all)
-        install_backend
+        install_backend || return 1
         [ -n "$backend_url" ] || backend_url="http://127.0.0.1:9772"
-        install_frontend "$backend_url"
+        install_frontend "$backend_url" || return 1
         ;;
     esac
 
@@ -565,8 +550,10 @@ import_builtin_reports() {
     }
 
     mkdir -p "${WITTY_DIR}/builtin-reports" "${WITTY_DIR}/reports"
-    export PG_PASSWORD
+    export PG_HOST PG_PORT PG_DATABASE PG_USER PG_PASSWORD
     export WITTY_REPORT_DIR="${WITTY_DIR}/reports"
+    export WITTY_REPORT_RENDERER="${WITTY_REPORT_RENDERER:-/usr/share/witty-ub/report-renderer/scripts/render_report.py}"
+    export WITTY_LABEL_TAXONOMY_FILE="${WITTY_LABEL_TAXONOMY_FILE:-/usr/share/witty-ub/report-renderer/references/log_label.json}"
     export PYTHONPATH="${WITTY_DIR}${PYTHONPATH:+:$PYTHONPATH}"
 
     _info "检查并导入内置定界报告..."
@@ -666,6 +653,10 @@ do_restart() {
         return 1
     }
     [ "$WITTY_ROLE" = "backend" ] || wait_experience_ready || return 1
+    if [ "$WITTY_ROLE" != "frontend" ]; then
+        wait_backend_ready || return 1
+        import_builtin_reports || return 1
+    fi
     _log "重启完成"
 }
 

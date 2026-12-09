@@ -91,6 +91,12 @@ all | backend | frontend) ;;
     ;;
 esac
 
+# Native builds can use a site proxy reachable from the selected Docker network.
+local_build_args=(--build-arg http_proxy --build-arg https_proxy --build-arg no_proxy)
+if [ -n "${WITTY_BUILD_NETWORK:-}" ]; then
+    local_build_args+=(--network "$WITTY_BUILD_NETWORK")
+fi
+
 # Check buildx availability
 HAS_BUILDX=false
 if docker buildx version >/dev/null 2>&1; then
@@ -143,7 +149,7 @@ build_base() {
     # --target base is required: the last stage in Dockerfile.base is
     # base-frontend, and docker build defaults to the final stage only.
     if [ "$PLATFORM" = "local" ]; then
-        docker build -f Dockerfile.base --target base -t "$BASE_IMAGE" .
+        docker build "${local_build_args[@]}" -f Dockerfile.base --target base -t "$BASE_IMAGE" .
     else
         target_image="$BASE_IMAGE"
         if [ -n "$REGISTRY" ]; then
@@ -221,7 +227,10 @@ build_app() {
     build_web
 
     if [ "$PLATFORM" = "local" ]; then
-        docker build -f Dockerfile -t "$APP_IMAGE" .
+        # The legacy builder also evaluates the two split-role stages.
+        docker build "${local_build_args[@]}" --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+            --build-arg "BASE_IMAGE_BACKEND=$BASE_IMAGE" \
+            --build-arg "BASE_IMAGE_FRONTEND=$BASE_IMAGE" -f Dockerfile -t "$APP_IMAGE" .
         tag_latest_alias "$APP_IMAGE"
     else
         target_image="$APP_IMAGE"
@@ -275,13 +284,15 @@ build_rpm() {
     REPO_URL_FULL="${REPO_URL%/}/everything/\$basearch/"
 
     if [ "$PLATFORM" = "local" ]; then
-        docker build \
+        docker build "${local_build_args[@]}" \
             --build-arg REPO_URL="$REPO_URL_FULL" \
             --target "$RPM_ROLE" \
             -f Dockerfile.rpm \
             -t "$target_image" .
         # 角色镜像本身就是部署脚本查找的 tag（witty-ub:<role>）；仅 all 需要 latest 别名
-        [ "$RPM_ROLE" = "all" ] && tag_latest_alias "$target_image"
+        if [ "$RPM_ROLE" = "all" ]; then
+            tag_latest_alias "$target_image"
+        fi
     elif [ "$PLATFORM" = "linux/amd64,linux/arm64" ]; then
         docker buildx build \
             --build-arg REPO_URL="$REPO_URL_FULL" \
@@ -298,14 +309,21 @@ build_rpm() {
             --load \
             -f Dockerfile.rpm \
             -t "$target_image" .
-        [ "$RPM_ROLE" = "all" ] && tag_latest_alias "$target_image"
+        if [ "$RPM_ROLE" = "all" ]; then
+            tag_latest_alias "$target_image"
+        fi
     fi
 }
 
 if [ "$USE_RPM" = "true" ]; then
     build_rpm
 else
-    build_base
+    if [ "$PLATFORM" = "local" ] && [ -n "${WITTY_BASE_IMAGE:-}" ]; then
+        BASE_IMAGE="$WITTY_BASE_IMAGE"
+        docker image inspect "$BASE_IMAGE" >/dev/null
+    else
+        build_base
+    fi
     build_app
 fi
 

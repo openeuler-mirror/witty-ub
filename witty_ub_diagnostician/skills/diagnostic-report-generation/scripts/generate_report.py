@@ -29,6 +29,7 @@ import fixed_matching
 import match_cases
 import default_matching
 import baseline_matching
+from report_trace_counts import attach_trace_counts
 
 HISTORICAL_SOURCE = 'diag_case_library'
 KNOWLEDGE_SOURCES = {
@@ -349,6 +350,7 @@ def main(argv=None):
     parser.add_argument('--cases', type=Path, help='已准备案例信封；不提供时检索已确认案例库')
     parser.add_argument('--log-dir', type=Path, help='本次现场原始日志；缺失时明确记录未知观测')
     parser.add_argument('--api-base', help='在线案例库地址，默认读取 WITTY_API_BASE')
+    parser.add_argument('--trace-stats', type=Path, help='离线模式下使用同范围 /stats/report_trace_counts 的完整响应')
     parser.add_argument('--classifier-model',type=Path,help='覆盖默认分类器权重；退化路径为全特征余弦 K4')
     parser.add_argument('--allow-incomplete', action='store_true')
     parser.add_argument('--labels-only', action='store_true', help='只生成已应用固定标签的 JSON，不渲染 HTML')
@@ -370,7 +372,6 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     labelled_path = work/'labelled_report.json'
-    labelled_path.write_text(json.dumps(labelled, ensure_ascii=False, indent=2)+'\n')
     unresolved = []
     for fault in labelled.get('faults') or [labelled]:
         conclusion = fault.get('conclusion')
@@ -378,6 +379,12 @@ def main(argv=None):
             component = (conclusion or {}).get('component')
             component_hint = f'脚本选定「{component}」' if component else '脚本未选出组件'
             unresolved.append(f"{fault.get('id') or 'conclusion'}（{component_hint}）")
+    if not unresolved:
+        try:
+            attach_trace_counts(labelled, args.api_base or os.environ.get('WITTY_API_BASE'), args.trace_stats)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+    labelled_path.write_text(json.dumps(labelled, ensure_ascii=False, indent=2)+'\n')
     if unresolved:
         print(f"故障 {', '.join(unresolved)} 需要补齐故障分类。"
               f"请查看 {labelled_path}，从 log_label.json 为已选组件补选类型，"

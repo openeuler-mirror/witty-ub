@@ -158,6 +158,7 @@ uv run experience-skill search-experiences \
 对每条候选根因，主动查反例：
 - 怀疑 Worker 瓶颈 → 查同时段其他客户端连此 Worker 的延迟是否也升
 - 怀疑网络 → 查同 host 其他 Pod 的延迟
+- 当 GET 慢请求的耗时集中在 URMA 等待段时，对齐慢请求时间窗，比较轮询线程调度延迟或 CPU 限流记录与链路排队、丢包或重传指标，判断哪些机制有现场证据支持。
 
 ### 4.5 bRPC RPC 阶段深挖脚本（客户端等待主导时使用）
 
@@ -218,6 +219,8 @@ uv run experience-skill search-experiences \
    `"considered_not_adopted"` + 原因（如"与当前 trace 的异常组件不一致"）。
 3. **不得**将经验库的结论直接当作现场证据；必须写明：
    "经验库 X 建议根因为 Y，但本次现场证据是 Z，两者相符/不符，故……"
+
+回答定界或根因问题时，按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)给出三级标签和排序后的可能原因。
 
 ---
 

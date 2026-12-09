@@ -32,6 +32,7 @@ from latency.database.models import (
     TraceFailureEvent,
 )
 from latency.database.utils import format_ip, format_timestamp, parse_timestamp
+from latency.exceptions import BadRequestBizException
 from latency.schemas.request import ListLogParseResultRequest
 from latency.schemas.trace_light import (
     ErrorCodeStatItem,
@@ -41,6 +42,8 @@ from latency.schemas.trace_light import (
     LinkStatItem,
     ListFailureCodeStatsRequest,
     PodStatItem,
+    ReportTraceCounts,
+    ReportTraceScope,
     StatsDimensionRequest,
     TraceFailureCodeStatModel,
 )
@@ -269,6 +272,51 @@ class TraceLightPGManager:
         "timestamp": LogParseResult.timestamp,
         "trace_id": LogParseResult.trace_id,
     }
+
+    @staticmethod
+    async def report_trace_counts(req: ReportTraceScope) -> ReportTraceCounts:
+        files = select(LogFile.id).where(LogFile.kb_id == req.kb_id, LogFile.existed_status.is_(True))
+        if req.source_log_ids:
+            files = files.where(LogFile.id.in_(req.source_log_ids))
+        if req.log_file:
+            files = files.where(LogFile.name == req.log_file)
+        async with PGManager.session() as session:
+            ids = (await session.execute(files)).scalars().all()
+            if ((req.source_log_ids and set(ids) != set(req.source_log_ids))
+                    or (req.log_file and len(ids) != 1)):
+                raise BadRequestBizException("日志范围无法唯一确定，请提供本知识库的 source_log_ids")
+            lat = _apply_latency_filters(
+                select(
+                    LogParseResult.trace_id.label("trace_id"),
+                    LogParseResult.timestamp.label("ts"),
+                    LogParseResult.is_anomalous.label("slow"),
+                    literal(False).label("fault"),
+                ).where(LogParseResult.log_id.in_(ids)),
+                ListLogParseResultRequest(kb_id=req.kb_id, operation=req.operation,
+                                          start_time=req.start_time, end_time=req.end_time),
+            )
+            # The context worker also stores latency-only traces in trace_failure_event.
+            # These rows have no matched failure mode or error code.
+            error_codes = func.array_remove(func.array_remove(TraceFailureEvent.status_code, "0"), "")
+            has_failure = or_(TraceFailureEvent.failure_mode != "", func.cardinality(error_codes) > 0)
+            events = select(
+                TraceFailureEvent.trace_id, TraceFailureEvent.timestamp, literal(False), has_failure,
+            ).where(TraceFailureEvent.log_id.in_(ids), *_fault_stats_conds([], req))
+            rows = lat.union_all(events).subquery()
+            traces = select(
+                func.bool_or(rows.c.slow).label("slow"), func.bool_or(rows.c.fault).label("fault"),
+                func.min(rows.c.ts).label("first"), func.max(rows.c.ts).label("last"),
+            ).where(rows.c.trace_id.not_in(("", "-"))).group_by(rows.c.trace_id).subquery()
+            stmt = select(
+                func.count(), func.count().filter(traces.c.fault), func.count().filter(traces.c.slow),
+                func.count().filter(traces.c.fault & traces.c.slow), func.min(traces.c.first),
+                func.max(traces.c.last),
+            )
+            total, fault, slow, both, first, last = (await session.execute(stmt)).one()
+        return ReportTraceCounts(
+            scope=req, total_trace_cnt=total, fault_trace_cnt=fault, latency_anomaly_trace_cnt=slow,
+            overlap_trace_cnt=both, time_range_start=format_timestamp(first), time_range_end=format_timestamp(last),
+        )
 
     @staticmethod
     async def list_latency_projection(
@@ -886,7 +934,7 @@ class TraceLightPGManager:
 # /stats/* 统计过滤辅助（批次 2）
 # ---------------------------------------------------------------------------
 
-def _fault_stats_conds(log_ids: list[str], req: StatsDimensionRequest) -> list:
+def _fault_stats_conds(log_ids: list[str], req: StatsDimensionRequest | ReportTraceScope) -> list:
     """trace_failure_event 统计过滤：kb/log 收窄 + operation/时间窗。
 
     口径对齐 _trace_filter_conditions 的 log_id/operation/时间部分

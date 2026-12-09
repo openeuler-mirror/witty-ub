@@ -35,6 +35,18 @@
 
 两台机器均需配置（或使用离线 rpm 包安装）：
 
+本地验证源码改动时，可在配套的打包仓用同一源码快照构建 RPM，并在空节点上安装同一批次的子包：
+
+```bash
+# 在包含 witty-ub.spec 和配套 Source0 归档的打包仓执行
+rpmbuild -bb --define "_sourcedir $PWD" witty-ub.spec
+# 在单机部署节点安装上述构建输出的四个 RPM（目录中仅放本次的安装包）
+sudo dnf install ./packages/witty-ub{,-backend,-web,-manager}-[0-9]*.rpm
+sudo witty-ub manager deploy
+```
+
+同一源码归档还会构建可选包 `witty-ub-web-exp`，提供 `src/web_new` 试验性前端。安装后用 `sudo witty-ub-web-exp-ctl enable` 在 8081 端口启动。
+
 ### openEuler 24.03-LTS-SP3 示例
 
 ```bash
