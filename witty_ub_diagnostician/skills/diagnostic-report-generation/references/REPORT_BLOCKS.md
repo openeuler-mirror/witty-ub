@@ -229,6 +229,7 @@ GET/SET 各一套，展示 Top 错误码构成和时间窗 × 错误码热力表
   "kb_name": "production-cluster-01",
   "log_file": "access_20240903.log",
   "operation": "GET",
+  "trace_scope": {"source_log_ids": ["本次上传的日志ID"], "operation": "GET"},
   "time_range_start": "2024-09-03 12:00:00",
   "time_range_end": "2024-09-03 12:30:00",
   "total_trace_cnt": 128341,
@@ -639,9 +640,12 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 - `kb_id` / `kb_name`: `GET /log_kb/{kb_id}`
 - `log_file`: `POST /log_file/list/{kb_id}`
 - `operation`: 用户输入或 API 参数
-- `time_range`: 诊断阶段 2 的时间聚合结果
-- `total_trace_cnt` / `fault_trace_cnt`: `POST /trace/list` 的 `total`
-  （`fault_trace_cnt` 用 `is_anomalous=true` 过滤，或 `/stats/stages` 各桶 `fail_cnt` 求和）
+- KVCache 的 `basic_info.trace_scope` 记录本次报告限定的日志 ID、操作及查询时间窗。
+  生成器用 `basic_info.kb_id` 和该范围查询 `POST /stats/report_trace_counts`。
+  默认整份日志；显示的起止时间取两侧解析结果的实际最早和最晚时间。
+- `total_trace_cnt` 取两侧 Trace ID 并集；`fault_trace_cnt` 取有故障模式或非零错误码的 Trace 数。
+  仅为时延异常保存的上下文不计入故障事件。`fault_ratio` 分母为总 Trace 数。时延异常单列，异常去重合计为故障事件数加时延异常数减交集。
+  摘要和档案里的全报告统计引用同一份 `basic_info.trace_counts`；多故障各自的影响范围仍单列。
 - `parse_ok` / `diagnosis_ok`: `GET /task/{task_id}` 状态
 
 ## 板块 2：分析结论

@@ -16,6 +16,7 @@ import fixed_matching
 import default_matching
 import generate_report
 import render_report
+import report_trace_counts
 from test_fixed_policy import inputs
 from test_render_report_cli import report_data
 
@@ -44,6 +45,92 @@ def worker_report():
 
 
 class ReportConsistencyTests(unittest.TestCase):
+    def test_report_trace_counts_after_classification(self):
+        draft = worker_report()
+        draft["faults"][0]["evidence_traces"][0]["status_code"] = "3"
+        basic = draft["basic_info"]
+        basic.update(operation="GET+SET", trace_scope={"source_log_ids": ["log-1"]})
+        scope = {"kb_id": basic["kb_id"], **basic["trace_scope"]}
+        response = {"code": 200, "result": {
+            "scope": scope, "total_trace_cnt": 193, "fault_trace_cnt": 12,
+            "latency_anomaly_trace_cnt": 7, "overlap_trace_cnt": 2,
+            "time_range_start": "2026-11-12 10:12:00", "time_range_end": "2026-11-12 10:17:41",
+        }}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = root / "cases.json"
+            cases.write_text("[]")
+            previous = generate_report.label_report(draft, [], work_dir=root / "baseline")
+            render_report.normalize_compat(previous)
+            expected = previous["faults"][0]
+            for count in (12, 19):
+                basic.update(fault_trace_cnt=count, total_trace_cnt=200, fault_ratio=count / 2,
+                             time_range_start="2026-11-12 10:17:03")
+                source = root / "draft.json"
+                source.write_text(json.dumps(draft))
+                output = root / f"report-{count}.html"
+                with patch.object(report_trace_counts, "_http_json", return_value=response) as query:
+                    rc = generate_report.main([str(source), str(output), "--cases", str(cases),
+                                               "--api-base", "http://backend"])
+                self.assertEqual(rc, 0)
+                query.assert_called_once_with("http://backend/stats/report_trace_counts", scope, 30)
+                result = json.loads(output.with_suffix(".json").read_text())
+                fault = result["faults"][0]
+                self.assertEqual(fault["label_matching"], expected["label_matching"])
+                self.assertEqual(fault["conclusion"], expected["conclusion"])
+                info = result["basic_info"]
+                self.assertEqual((info["total_trace_cnt"], info["fault_trace_cnt"], info["fault_ratio"]),
+                                 (193, 12, 6.22))
+                self.assertEqual(info["time_range_start"], response["result"]["time_range_start"])
+                text = output.read_text()
+                self.assertEqual(text.count("两者重叠 2 条，异常去重合计 17 条"), 2)
+                self.assertEqual(text.count("8.81%"), 3)  # header, summary, and fault archive
+
+    def test_multifault_report_keeps_individual_impact_with_shared_counts(self):
+        draft = worker_report()
+        primary = draft["faults"][0]
+        primary["conclusion"]["affected_scope_pct"] = 4
+        secondary = copy.deepcopy(primary)
+        secondary.update(id="F02", role="secondary")
+        secondary["conclusion"]["affected_scope_pct"] = 3
+        draft["faults"].append(secondary)
+        draft["incident_summary"] = {"primary_fault_id": "F01", "overall_impact": "两个节点受影响"}
+        scope = {"kb_id": draft["basic_info"]["kb_id"]}
+        response = {"code": 200, "result": {"scope": scope, "total_trace_cnt": 10, "fault_trace_cnt": 2,
+                    "latency_anomaly_trace_cnt": 1, "overlap_trace_cnt": 0,
+                    "time_range_start": None, "time_range_end": None}}
+        with patch.object(report_trace_counts, "_http_json", return_value=response):
+            report_trace_counts.attach_trace_counts(draft, "http://backend")
+        render_report.normalize_compat(draft)
+        template = Path(render_report.__file__).resolve().parents[1] / "templates/report.html"
+        html = render_report.render_report_html(draft, template, Path("draft.json"))
+        self.assertIn("两个节点受影响", html)
+        self.assertIn('<div class="card-value">4%</div>', html)
+        self.assertIn('<div class="card-value">3%</div>', html)
+        self.assertEqual(html.count("两者重叠 0 条，异常去重合计 3 条"), 3)
+
+    def test_trace_count_snapshot_rejects_scope_mismatch_and_invalid_overlap(self):
+        scope = {"kb_id": "kb", "source_log_ids": ["one"]}
+        stats = {"scope": scope, "total_trace_cnt": 0, "fault_trace_cnt": 0,
+                 "latency_anomaly_trace_cnt": 0, "overlap_trace_cnt": 0,
+                 "time_range_start": None, "time_range_end": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp) / "counts.json"
+            snapshot.write_text(json.dumps({"code": 200, "result": stats}))
+            payload = {"basic_info": {"kb_id": "kb", "trace_scope": {"source_log_ids": ["one"]}}}
+            report_trace_counts.attach_trace_counts(payload, None, snapshot)
+            self.assertEqual(payload["basic_info"]["fault_trace_cnt"], 0)
+            self.assertIsNone(payload["basic_info"]["fault_ratio"])
+            with self.assertRaisesRegex(ValueError, "范围"):
+                report_trace_counts.checked_counts({"code": 200, "result": stats}, {"kb_id": "other"})
+            with self.assertRaisesRegex(ValueError, "交集"):
+                report_trace_counts.checked_counts({"code": 200, "result": {**stats, "overlap_trace_cnt": 1}}, scope)
+            report_trace_counts.attach_trace_counts(payload, None)
+            self.assertIsNone(payload["basic_info"]["fault_trace_cnt"])
+            brpc = {"fault_type": "brpc", "basic_info": {"batch_id": "batch", "fault_trace_cnt": 5}}
+            report_trace_counts.attach_trace_counts(brpc, None)
+            self.assertEqual(brpc["basic_info"]["fault_trace_cnt"], 5)
+
     def test_second_level_is_filled_with_traceable_case_consensus(self):
         data = worker_report()
         data['faults'][0]['conclusion'].update(domain='硬件', component='硬件故障', type=None)

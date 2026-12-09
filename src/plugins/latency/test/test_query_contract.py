@@ -32,6 +32,8 @@ from latency.database.managers.time_window_aggregated_event import (
     TimeWindowAggregatedEventPGManager,
 )
 from latency.database.managers.trace_light import TraceLightPGManager
+from latency.schemas.trace_light import ReportTraceScope
+from latency.exceptions import BadRequestBizException
 from latency.schemas.log import (
     LogFileModel,
     LogKnowledgeModel,
@@ -655,5 +657,42 @@ async def test_log_id_scopes_time_window_and_breakdown():
         )
         trace_total, _ = await LogParseResultPGManager.list_log_parse_results(trace_req)
         assert trace_total == 1
+    finally:
+        await PGManager.close()
+
+@pytest.mark.asyncio
+async def test_report_counts_deduplicate_both_sources_in_the_requested_scope():
+    PGManager.initialize(PG_DSN)
+    try:
+        kb_id, log_id = await _setup_kb()
+        stamp = f"{DAY} 10:02:00"
+        rows = [
+            LogParseResultDataclass(id=f"{log_id}-{i}", log_id=log_id, trace_id=trace,
+                                    operation="DS_KV_CLIENT_GET", timestamp=stamp, created_at=stamp,
+                                    is_anomalous=slow, total_latency=2)
+            for i, (trace, slow) in enumerate([("both", True), ("both", False), ("slow", True), ("ok", False)])
+        ]
+        await LogParseResultPGManager.add_log_parse_results(rows)
+        async with PGManager.connection() as conn:
+            for trace, mode, codes, op, minute in [
+                ("both", "runtime", [], "GET", 2), ("both", "runtime", [], "GET", 2),
+                ("fault-only", "", ["2005"], "GET", 2), ("slow", "", [], "GET", 2),
+                ("ok", "", ["0"], "GET", 2), ("end", "runtime", [], "GET", 3),
+                ("set", "runtime", [], "SET", 2),
+            ]:
+                await conn.execute(text(
+                    "INSERT INTO trace_failure_event (id, log_id, trace_id, timestamp, operation, failure_mode, status_code)"
+                    " VALUES (:id, :log, :trace, :ts, :op, :mode, :codes)"
+                ), dict(id=str(uuid.uuid4()), log=log_id, trace=trace, ts=datetime(2026, 1, 1, 10, minute),
+                        op=op, mode=mode, codes=codes))
+        scope = ReportTraceScope(kb_id=kb_id, source_log_ids=[log_id], operation="GET",
+                                 start_time=stamp, end_time=f"{DAY} 10:03:00")
+        counts = await TraceLightPGManager.report_trace_counts(scope)
+        assert (counts.total_trace_cnt, counts.fault_trace_cnt, counts.latency_anomaly_trace_cnt,
+                counts.overlap_trace_cnt) == (4, 2, 2, 1)
+        assert counts.time_range_start == counts.time_range_end == stamp + ".000"
+        wrong_scope = scope.model_copy(update={"kb_id": "unrelated-kb"})
+        with pytest.raises(BadRequestBizException):
+            await TraceLightPGManager.report_trace_counts(wrong_scope)
     finally:
         await PGManager.close()

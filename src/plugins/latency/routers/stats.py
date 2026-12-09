@@ -4,7 +4,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body
 
+from latency.database.managers.trace_light import TraceLightPGManager
 from latency.schemas.trace_light import (
+    ReportTraceCountsResponse,
+    ReportTraceScope,
     ErrorCodeStatsResponse,
     GetStageStatsRequest,
     GetStageStatsResponse,
@@ -115,3 +118,11 @@ async def get_heatmap_stats(
     await ResourceIdService.validate_request(req)
     msg = await StatsService.get_heatmap_stats(req)
     return HeatmapStatsResponse(code=200, message="success", result=msg)
+
+
+@router.post("/report_trace_counts", response_model=ReportTraceCountsResponse, operation_id="report_trace_counts")
+async def report_trace_counts(req: Annotated[ReportTraceScope, Body()]) -> ReportTraceCountsResponse:
+    """按 Trace ID 去重统计总数、故障事件、时延异常及两者交集；时间窗左闭右开。"""
+    await ResourceIdService.validate_request(req)
+    counts = await TraceLightPGManager.report_trace_counts(req)
+    return ReportTraceCountsResponse(code=200, message="success", result=counts)

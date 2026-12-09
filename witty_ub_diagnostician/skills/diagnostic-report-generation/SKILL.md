@@ -60,6 +60,14 @@ Agent 准备观测与诊断数据，按现场证据在分类字典中选择草�
 **步骤 1 收集数据**：数据来源速查表见 `references/REPORT_BLOCKS.md`
 （组件定位、统计分布、故障模式、知识库、代表 trace、历史案例）。
 
+KVCache 报告在 `basic_info.trace_scope` 记录用户要求的范围。单次上传填
+`{"source_log_ids":["本次上传的日志ID"]}`；全知识库填 `{}`。用户明确限定操作或时间窗时再加
+`operation`（GET/SET）、`start_time`、`end_time`（左闭右开）。故障高峰时段属于诊断证据。
+生成器在定界完成后调用 `POST /stats/report_trace_counts`，按 Trace ID 去重，
+把全报告的故障事件数、时延异常数及交集写入侧车，供摘要和各故障档案共用。
+自由文本只描述故障本身的证据；全局计数和占比由模板展示。离线生成可通过
+`--trace-stats <同范围接口响应.json>` 复用统计，缺少统计时页面显示未取得。BRPC 沿用批次摘要。
+
 **步骤 2 写数据 JSON**：把本次报告的**全部模板变量**写进一个 JSON 文件
 （如 `/tmp/report_data.json`）。字段清单用脚本查，**不要整体读模板**
 （`templates/report.html` 约 98 KB）或预读整份 references：
@@ -194,8 +202,8 @@ F01 档案，但**新生成的报告一律禁止使用扁平结构**：单故障
 `type`（故障类型）分别取自只读参考 [log_label.json](references/log_label.json)
 同一条记录。最终报告的三个字段都必须是非空字符串。草稿中证据不足的层级可暂填 `null`。
 例如 Worker 进程退出的路径为 `软件` → `Worker故障` →
-`Worker故障-进程退出`。影响范围继续使用 `affected_scope_pct`、`affected_scope_desc`，
-多故障事件使用 `incident_summary.overall_impact`。事件摘要的分类取自 `primary_fault_id`
+`Worker故障-进程退出`。单故障 KVCache 报告卡片显示全报告异常 Trace 占比；每项故障可用
+`affected_scope_pct`、`affected_scope_desc` 描述其自身影响范围。多故障事件使用 `incident_summary.overall_impact`。事件摘要的分类取自 `primary_fault_id`
 指定的主故障，综合置信度仍使用 `incident_summary.confidence`。
 
 - **误操作故障规则优先**。故障证据中的 `evidence_traces[].status_code` 或

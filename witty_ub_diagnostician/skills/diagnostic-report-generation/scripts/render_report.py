@@ -944,7 +944,7 @@ def faults_line(data) -> str:
 SPEC = {
     "top": """顶层变量（全部为 JSON 键）
 report{title,report_id,generated_at}
-basic_info{kb_id,kb_name,log_file,operation,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok}
+basic_info{kb_id,kb_name,log_file,operation,trace_scope,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok}
 faults[]{id,title,role,status,severity,confidence,category,affected_scope,conclusion,error,latency,root_cause,propagation,evidence_traces,knowledge_matches,solution,source_code,simplified,upstream,need_independent_fix}
 incident_summary{one_line_conclusion,fault_count,primary_fault_id,secondary_fault_count,independent_fault_count,overall_impact,confidence,domain,component,type}
 fault_relations[]{from,to,type,confidence,evidence}
@@ -958,7 +958,9 @@ workflow{session_id,total_steps,api_calls,duration,steps[]}
 单故障可用扁平 conclusion/error/latency/root_cause/propagation/evidence_traces/knowledge_matches/solution/source_code，模板自动包成 F01
 新报告的每条 conclusion 必须包含 references/log_label.json 中的一条完整分类路径 domain / component / type。事件摘要沿用主故障分类。
 示例与逐字段说明：references/REPORT_BLOCKS.md""",
-    "basic_info": "kb_id,kb_name,log_file,operation,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok",
+    "basic_info": """kb_id,kb_name,log_file,operation,trace_scope,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok
+KVCache trace_scope{source_log_ids[],operation?,start_time?,end_time?}：按用户限定的范围取数，全知识库为 {}。
+trace_counts 由生成器在分类后从 /stats/report_trace_counts 附加。""",
     "conclusion": """one_line_conclusion,domain,component,type,fault_function,fault_function_loc,affected_scope_pct,affected_scope_desc,confidence,key_findings[]
 domain / component / type：新报告必填非空字符串，取自 references/log_label.json 同一条记录。草稿可填 null。生成器优先采用脚本选出的组件，按草稿、同组件历史案例、同组件字典兜底的顺序补全类型。""",
     "latency": """metrics[]{label,value,sub,tone,source?},stages[]{name,p99,baseline,ratio,share,status,detail,features?},conclusion
