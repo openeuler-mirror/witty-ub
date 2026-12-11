@@ -1064,8 +1064,13 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {%- if incident_summary -%}
   {%- set inc = incident_summary -%}
 {%- else -%}
-  {%- set inc = {'one_line_conclusion':f0.conclusion.one_line_conclusion,'fault_count':1,'primary_fault_id':f0.id,'secondary_fault_count':0,'independent_fault_count':0,'overall_impact':f0.conclusion.affected_scope_desc,'confidence':f0.conclusion.confidence} -%}
+  {%- set inc = {'fault_count':fault_list | length,'primary_fault_id':f0.id,'secondary_fault_count':0,'independent_fault_count':0,'overall_impact':f0.conclusion.affected_scope_desc,'confidence':f0.conclusion.confidence} -%}
 {%- endif -%}
+{%- set incident_text = inc.one_line_conclusion | summary_text -%}
+{%- if not incident_text and not is_multi -%}
+  {%- set incident_text = main_conclusion.one_line_conclusion | summary_text -%}
+{%- endif -%}
+{%- set incident_text = incident_text or '事件摘要待补充' -%}
 {%- set report_confidence = inc.confidence -%}
 {%- if not is_multi and (report_confidence is undefined or report_confidence is none) -%}
   {%- set report_confidence = main_fault.confidence -%}
@@ -1118,7 +1123,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     </div>
     <div class="hero-summary">
       <div class="hero-summary-label">EXECUTIVE DIAGNOSIS</div>
-      <div class="hero-summary-text">{{ inc.one_line_conclusion }}</div>
+      <div class="hero-summary-text">{{ incident_text }}</div>
     </div>
     {% set report_matching = label_matching if label_matching is mapping else {} %}
     {% set fault_matching = main_fault.label_matching if main_fault.label_matching is mapping else report_matching %}
@@ -1126,7 +1131,8 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     {% set source_labels = {'draft': '现场诊断草稿', 'case_feature_consensus': '历史案例标签', 'matched_case': '历史案例标签', 'catalog_fallback': '字典兜底（待核实）', 'misoperation_rule': '误操作故障规则'} %}
     {% if selection.method in source_labels or report_matching.policy == 'numeric-units-classifier-cosine-fallback-v1' %}
     <div class="hero-meta"{% if report_matching.policy %} data-label-policy="{{ report_matching.policy }}"{% endif %}>
-      <span>分类依据：{% if selection.method in source_labels %}{{ source_labels[selection.method] }}{% elif report_matching.decision.method == 'all_context_classifier' %}合并特征分类器{% elif report_matching.decision.method == 'numeric_units_classifier' %}新增数值特征分类器{% elif report_matching.decision.method in ['misoperation_rule', 'user_usage_rule'] %}误操作故障规则{% else %}全特征余弦 K4 退化{% endif %}</span>
+      <span>域与组件定界依据：{% if (fault_matching.decision or {}).method == 'all_context_classifier' %}合并特征分类器{% elif (fault_matching.decision or {}).method == 'numeric_units_classifier' %}新增数值特征分类器{% elif (fault_matching.decision or {}).method in ['misoperation_rule', 'user_usage_rule'] %}误操作故障规则{% else %}{{ (fault_matching.decision or {}).method or "脚本" }}{% endif %}</span>
+      {% if selection.method in source_labels %}<span>故障类型依据：{{ source_labels[selection.method] }}</span>{% endif %}
       {% if report_matching.disagreement %}<span>分类器与参考投票结果不同，请结合现场证据核对。</span>{% endif %}
     </div>
     {% endif %}
@@ -1141,7 +1147,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {% macro m_conclusion(c, confidence, summary=none, overall=false) %}
 {% if c %}
 <div class="conclusion-box">
-  <div class="conclusion-text">{{ summary if summary is not none else c.one_line_conclusion }}</div>
+  <div class="conclusion-text">{{ summary or (c.one_line_conclusion | summary_text) or '故障结论待补充' }}</div>
   {{ m_fault_cards(c, confidence, overall=overall) }}
   {% if counted %}
   <div class="card-sub">{% if counts %}本报告统计范围为{% if counts.scope.source_log_ids %}所选 {{ counts.scope.source_log_ids|length }} 份日志{% elif counts.scope.log_file %}{{ counts.scope.log_file }}{% else %}整个知识库{% endif %}（{{ counts.scope.operation or "全部操作" }}）。共 {{ counts.total_trace_cnt }} 条 Trace，含故障事件 {{ counts.fault_trace_cnt }} 条，时延异常 {{ counts.latency_anomaly_trace_cnt }} 条，两者重叠 {{ counts.overlap_trace_cnt }} 条，异常去重合计 {{ counts.affected_trace_cnt }} 条。{% else %}本报告的 Trace 统计未取得。{% endif %}</div>
@@ -1239,7 +1245,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       <span class="lat-num">{% if st.share %}{{ st.share }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
       <span class="stage-status {{ st.status }}">
         <span class="st-dot"></span>
-        {% if st.status == 'bottleneck' %}瓶颈{% elif st.status == 'warn' %}异常{% else %}正常{% endif %}
+        {% if st.status == 'bottleneck' %}瓶颈{% elif st.status == 'warn' %}异常{% elif st.status == 'unassessed' %}待判定{% else %}正常{% endif %}
       </span>
       {% if st.detail %}<span class="lat-detail">{{ st.detail }}</span>{% endif %}
       {% if st.features %}{{ m_latency_features(st.features) }}{% endif %}
@@ -1720,7 +1726,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     <span class="section-title" data-subtitle="{% if is_multi %}故障总数、主故障与总体影响{% else %}核心结论与关键发现{% endif %}">事件诊断摘要</span>
   </div>
   <div class="section-body">
-    {{ m_conclusion(main_conclusion, report_confidence, inc.one_line_conclusion, overall=is_multi) }}
+    {{ m_conclusion(main_conclusion, report_confidence, incident_text, overall=is_multi) }}
   </div>
 </div>
 
@@ -1843,7 +1849,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           {% if st.fail_share %}<span class="stage-num">{{ st.fail_share }}</span>{% else %}<span class="stage-na">—</span>{% endif %}
           <span class="stage-status {{ st.status }}">
             <span class="st-dot"></span>
-            {% if st.status == 'bottleneck' %}瓶颈{% elif st.status == 'warn' %}异常{% else %}正常{% endif %}
+            {% if st.status == 'bottleneck' %}瓶颈{% elif st.status == 'warn' %}异常{% elif st.status == 'unassessed' %}待判定{% else %}正常{% endif %}
           </span>
           {% if st.detail %}<span class="stage-detail">{{ st.detail }}</span>{% endif %}
         </div>
@@ -1945,7 +1951,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           {% if f.confidence is defined and f.confidence is not none %}<span class="chip chip-conf">置信 {{ f.confidence | confidence_pct }}</span>{% endif %}
         </span>
         <span class="fa-ctrl"><span class="fa-hint"></span><span class="fa-chevron" aria-hidden="true">&#9656;</span></span>
-        {% if f.conclusion and f.conclusion.one_line_conclusion %}<span class="fa-oneline">{{ f.conclusion.one_line_conclusion }}</span>{% endif %}
+        {% if f.conclusion and f.conclusion.one_line_conclusion | summary_text %}<span class="fa-oneline">{{ f.conclusion.one_line_conclusion }}</span>{% endif %}
       </summary>
       <div class="fa-body">
         {% if f.role == 'secondary' %}
@@ -1998,6 +2004,21 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
         <div class="stat-label">耗时</div>
       </div>
     </div>
+    {% if experience_refs %}
+    <h4 class="fa-sub">经验库引用</h4>
+    {% for ref in experience_refs %}
+    <details class="workflow-step experience-ref">
+      <summary>{{ ref.name }} · {{ ref.experience_type }} · {{ {'adopted_as_evidence':'采用为证据','adopted_as_suggestion':'采用为建议','considered_not_adopted':'未采用'}.get(ref.adoption_status, ref.adoption_status) }}</summary>
+      <div class="workflow-content">
+        <p>{{ ref.how_used_in_diagnosis }}</p><blockquote>{{ ref.content_quoted }}</blockquote>
+        <p>来源 <code>{{ ref.source_path }}</code> · <code>{{ ref.experience_id }}</code></p>
+        <p>检索词 {{ ref.search_query_used }} · 命中 {{ ref.keywords_matched | join('、') }} · 阶段 {{ ref.used_in_stage }}</p>
+        <p>引用置信度 {{ ref.confidence_on_reference | confidence_pct }} · {{ ref.confidence_reason }}</p>
+        {% if ref.conflict_with_curated_knowledge %}<p>与故障模式知识冲突 · {{ ref.conflict_detail }}</p>{% endif %}
+      </div>
+    </details>
+    {% endfor %}
+    {% endif %}
     {% for step in workflow.steps %}
     <div class="workflow-step">
       <div class="workflow-marker">

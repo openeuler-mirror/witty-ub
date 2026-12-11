@@ -1,11 +1,14 @@
 """Versioned report classifier with all-feature cosine K4 fallback."""
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 from functools import lru_cache
 import gzip
 import hashlib
 from itertools import combinations
 import json
 import math
+from multiprocessing import current_process
 from pathlib import Path
 import re
 
@@ -86,9 +89,35 @@ def report_observation_key(payload):
 _SCAN_LOG_DIR = object()
 
 
-def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR):
-    profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
-    context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
+def _parallel_context(log_dir, files, v1_future):
+    # V2 reads only the file manifest from V1 until it merges the feature families.
+    # Use the fixed scan's manifest so both processes can work independently.
+    partial = {'families': {}, 'provenance': {'files': files}}
+    extra = extraction.upgrade(partial, log_dir, expected_files=files)
+    context = v1_future.result()
+    if context['provenance']['files'] != files:
+        raise ValueError('Log files changed during parallel feature extraction')
+    context['families'].update(extra['families'])
+    context['schema_version'] = extra['schema_version']
+    return context
+
+
+def observe(payload, log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR,
+            parallel=False):
+    with ExitStack() as stack:
+        v1_future = None
+        if parallel and log_dir is not None and not current_process().daemon:
+            try:
+                pool = stack.enter_context(ProcessPoolExecutor(max_workers=1))
+                v1_future = pool.submit(extraction.v1.scan, log_dir)
+            except (OSError, NotImplementedError):
+                # Some runtimes restrict process creation or shared semaphores.
+                pass
+        profile, structured, raw = fixed_matching.extract_report(payload, log_dir)
+        if v1_future is not None:
+            context = _parallel_context(log_dir, raw['provenance']['files'], v1_future)
+        else:
+            context = extraction.scan(log_dir) if log_dir is not None else unknown_context()
     witness = peer_activity.scan(log_dir)[0] if peer_witness is _SCAN_LOG_DIR else peer_witness
     if witness:
         context['peer_activity'] = witness

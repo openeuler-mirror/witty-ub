@@ -46,7 +46,7 @@ Agent 的固定新增特征流程见 [FIXED_FEATURE_MATCHING.md](FIXED_FEATURE_M
 | `failure_mode_id` | 4.0 | 精确语义 ID | 1.0（跨现场可迁移，不稀释） |
 | `status_code` | 3.0 × **F1** | 主导错误码列表 + 占比 | `F1 = 2PR/(P+R)`；`P = 命中码数 / 案例码集大小`，`R = 命中码数 / 查询码数` |
 | `latency_component` | 2.0 × share | 归因桶 key + 占比 | `/stats/stages` 中该桶 trace_cnt / 归因桶总 trace_cnt |
-| `operation` | 1.0 | GET / SET（案例 MIXED 给半权） | 1.0（library 通道已服务端过滤，仅区分 MIXED） |
+| `operation` | 1.0 | GET / SET（案例 MIXED 给半权） | 1.0（library 默认客户端软匹配；显式启用服务端过滤时也区分 MIXED） |
 | `log_keyword` | 1.0 | 现场日志原文短语 | 1.0 |
 | `time_shape` | 1.0 | `突发单点`/`短时簇发`/`持续劣化` | 1.0（相等即加分） |
 | `affected_scope` | 0.5 | `single_pod`/`few_pods`/`multi_pod` | 1.0（规模分类相等即加分） |
@@ -74,8 +74,8 @@ Agent 的固定新增特征流程见 [FIXED_FEATURE_MATCHING.md](FIXED_FEATURE_M
 |---|---|---|
 | `log_type` | `KVCACHE` / `BRPC` | `log_file.log_type`、`diagnosis_config` |
 | `kb_id` / `log_id` | 知识库 ID / 日志文件 ID | `POST /log_kb/list`、`POST /log_file/list/{kb_id}` |
-| `cluster_name` / `host` / `pod_ips` | 实际存在的取值，不臆造 | `GET /log_parse_result/options?kb_id=` |
-| `src_ip` / `dst_ip` | 源目对；无源目对的 trace 不要硬凑 | `POST /stats/links`、`/trace/list`（`include=topology`） |
+| `cluster_name` / `host` / `pod_ips` | 实际存在的取值，不臆造 | `GET /log_parse_result/options?kb_id={kb_id}`（返回 clusters/hosts，pod_ip 取 /stats/pods） |
+| `src_ip` / `dst_ip` | 源目对；无源目对的 trace 不要硬凑 | `POST /stats/links`、`/trace/list`（请求体中传 `"include":["topology"]`） |
 | `time_window` | `start` / `end` | `/stats/heatmap`、`/trace/list` |
 
 > - `GET /log_parse_result/options` 返回空 cluster/host 时表示未解析出，不是"没有集群"。
@@ -134,7 +134,7 @@ Agent 的固定新增特征流程见 [FIXED_FEATURE_MATCHING.md](FIXED_FEATURE_M
 
 > - **share 提取**：提交主导错误码 1~3 个，share = 该码命中次数 ÷ 全部故障码命中次数
 >   （逐码命中口径）。`status_code_shares` 缺省时该码 share=1.0（全权重精确匹配）。
-> - **口径不一致要如实记录**：`/stats/error_codes`、`/metrics/err_code`、
+> - **口径不一致要如实记录**：`/stats/error_codes`、`/log_failure_event_result/metrics/err_code`、
 >   `list_time_aggregated_failure_events` 与 `list_trace_events` 的 total 可能不一致（数据侧
 >   两条链路不同源），不要用一套 API 的空结果去否定另一套的非空结果。
 
@@ -315,13 +315,15 @@ vs 全体 Worker 占 32%）；对容器/OS/SDK 小类无帮助（这些小类仍
 
 ## 特征 JSON 骨架（`scripts/match_cases.py` 的输入）
 
+替换为现场值，缺少的可选 ID 和轮廓字段直接省略。有轮廓时填入报告同名 JSON 对象。手动请求的最小请求体和响应字段见[查询 API 速查](QUERY_API.md)。
+
 ```json
 {
   "operation": "SET",
   "kb_id": "<本次知识库ID；library 通道可省略（留空=跨库召回），legacy 通道必填且必须真实存在>",
   "kb_name": "<报告 basic_info.kb_name；日志语义码次级通道查询侧的回退索引>",
   "log_id": "<可选>",
-  "log_semantic_profile": "<可选：报告 basic_info.log_semantic_profile 内联轮廓，日志语义码次级通道查询侧首选>",
+  "log_semantic_profile": {},
   "fault_type": "latency",
   "status_codes": ["1004"],
   "status_code_shares": {"1004": 0.8},
@@ -345,8 +347,7 @@ vs 全体 Worker 占 32%）；对容器/OS/SDK 小类无帮助（这些小类仍
 - **不再要求"至少一个可匹配信号"**（v1 约束）：宽召回按过滤头拉候选，软打分在客户端完成；
   但未提供任何分布特征时所有候选打分为 0，只会按 confidence/hit_count 排序——尽量给出
   错误码、时延段、关键词等至少一类分布特征。
-- `operation`：library 通道是纯过滤字段，提交即隔离 GET/SET；legacy 通道没有该字段，
-  只能把 `operation` 留在正文标注。任何通道都禁止把两种操作的信号合并成一次查询。
+- `operation`：library 默认在客户端软匹配，显式 `--operation-filter` 才发送该字段；legacy 通道仅在客户端保留操作。任何通道都禁止把两种操作的信号合并成一次查询。
 - **误操作故障锁定召回**：查询 `status_codes` 命中
   `MISOPERATION_FAULT_CODES`（`1/3/9/12/17/28/2000/2001/2004/2006/3000/3001/3002/3004/3006/3007/3009`，
   剔除 `0/2/8/36`，其中 `0` 为「无错误/成功」码）时，召回查询额外带 `first_level_label=业务故障` +

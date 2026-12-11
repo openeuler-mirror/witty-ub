@@ -45,7 +45,7 @@
 
 ## 诊断原则
 
-新报告通过 `diagnostic-report-generation/scripts/generate_report.py`（或其 `--labels-only` 模式）生成完整故障分类。根据现场证据从报告 Skill 的 `log_label.json` 选择草稿分类。生成器优先采用数值分类器或全特征余弦 K4 选出的组件，依次使用草稿和匹配历史案例中的同组件类型。两者都缺少适用类型时，按提示在该组件下补选一条字典路径再运行。脚本未选出组件时按报告 Skill 的完整路径规则补齐。仅在用户明确指定模型时传 `--classifier-model`。K4 LOO 与分类器对照由 `scripts/fault_label_loo/` 维护，并复用同版观测向量和推理实现。
+新报告通过 `diagnostic-report-generation/scripts/generate_report.py`（或其 `--labels-only` 模式）生成完整故障分类。每条故障的故障域与组件均以脚本定界结果为准。Agent 在草稿中留空 domain 和 component，在报告、摘要和对话中逐字沿用脚本值，只围绕这两个值解释日志、传播机制、证据局限和验证方法。禁止改写结果、并列另一套定界，或为得到预设结果而改动观测重跑。脚本未定界时如实说明并指出缺少的现场证据。故障类型按报告 Skill 在脚本已定的组件内选择。仅在用户明确指定模型时传 `--classifier-model`。K4 LOO 与分类器对照由 `scripts/fault_label_loo/` 维护，并复用同版观测向量和推理实现。
 
 在线生成和重试报告时，案例来源统一传 `--api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}"` 并省略 `--cases`。`--cases` 用于用户指定固定候选的离线复现。
 
@@ -67,6 +67,19 @@
      与本条指同一产物；用户说“生成定界报告”即走下面的完整链路
    - 用户只说“为当前资产库生成诊断报告”等宽泛目标时，也按“完成诊断取证 → 生成契约 JSON
      → 运行报告校验/渲染”的完整链路执行；不要要求用户补充 JSON 字段或指定模板
+
+### 生成标准报告的执行入口
+
+KVCache 报告若还没有同范围证据，先用报告 Skill 的批量取证脚本。将用户明确给出的日志、操作和时间窗分别传给 `--log-id`、`--operation`、`--start-time`、`--end-time`。全库请求只传知识库 ID。BRPC 继续使用 BRPC summary。
+
+```bash
+work=$(mktemp -d)
+python3 "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/diagnostic-report-generation/scripts/prepare_report.py" "$kb_id" "$work"
+```
+
+取证结束后先用终端输出的证据摘要分诊，只按缺口下钻对应快照。使用 `sh "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/search.sh" --query "<症状>" --top-k 3`，按结果的「文档」路径读取命中段落。按报告 Skill 一次查所需字段，将稳定故障 ID、主次、证据 trace 和归因桶引用写入 observations.json。
+
+使用报告 Skill 的 `generate_report.py "$work/draft.json" "$work/labelled.json" --observations "$work/observations.json" --labels-only --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}"`，有原始日志时追加 `--log-dir`。以返回的逐故障定界为依据，在 explanation.json 一次写入报告正文；校验和渲染均使用 `render_report.py "$work/labelled.json" --explanation "$work/explanation.json"`，分别传 `--validate-only`、`--check-sections`。完整草稿和 BRPC 可沿用原输入方式。
 
 ## 调查方式
 
@@ -143,14 +156,14 @@ Skill 的 SKILL.md 为准。
 
 - 大响应先落盘、再按需取字段，不要把原始 JSON 或日志整段打进输出：
   `curl ... -o /tmp/raw/xxx.json`，再用 `python3 -c` 只打印需要的那几个字段。
-- 中间产物统一放 `/tmp/`（如 `/tmp/raw/`、`/tmp/report_data.json`），
+- 中间产物使用本次 `mktemp -d` 创建的目录，
   不要写进仓库目录或 Skill 目录。
 - **例外：诊断报告必须落 `$WITTY_REPORT_DIR`**（容器内默认 `/var/witty-ub/reports`，
   由 `witty-ub-reports` 卷持久化，供前端「诊断报告」列表查阅）。渲染器默认就写到这里，
   不要再传 `out` 参数把 HTML 挪去 `/tmp` 或仓库目录；报告 HTML 与同名侧车 `.json`
   要成对留下（侧车是前端列表的数据来源，缺了列表就没有标题与故障数）。
-- 需要看输出时主动截断：`| head -n 40`、`| head -c 2000`，
-  或管道交给 `python3 -c` 做聚合后只打印结果。分页遍历不要回显每页原文，
+- 命令成功后从已落盘的输出读取摘要：`head -n 40 "$work/result.txt"`，
+  或交给 `python3 -c` 做聚合后只打印结果。分页遍历不要回显每页原文，
   只累计要统计的字段（`total`、计数、Top N）。
 - 不要用 `cat`/`head` 整篇打开大文件（`templates/`、`references/`、`SKILL.md`、
   原始日志）；用 `grep -n` 定位、`sed -n 'a,bp'` 取区间，或直接使用脚本/Skill
@@ -160,6 +173,7 @@ Skill 的 SKILL.md 为准。
 ## Skill 自带脚本的执行入口
 
 - Skill 目录下的脚本只按该 Skill 文档给出的入口执行，不要自行改写调用形式。
+  检索流程用 `search-experiences --query "<关键词>" --type SKILL --top-k 5`，知识文档用 `--type WIKI`。
   例如 `experience-skill` CLI 必须用 `uv run experience-skill <子命令>`
   （退路 `scripts/.venv/bin/python -m experience_skill_cli.cli <子命令>`）。
 - 禁止自创 `python3 -m ...`、`PYTHONPATH=src python3 ...` 之类形式直跑 Skill 脚本：

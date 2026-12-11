@@ -2,7 +2,7 @@
 """Agent report workflow: fixed label policy, then the shared HTML renderer."""
 import argparse
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import copy
 import gzip
 import hashlib
@@ -10,9 +10,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
+from time import perf_counter
 
+from fault_observations import assemble_observations
 from fault_classification import (
     CLASSIFICATION_FIELDS,
     classification_from_case_labels,
@@ -43,6 +46,28 @@ CASE_ID = re.compile(
     r'(?:experience:|exp-)?(?:ub-case-\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})',
     re.IGNORECASE,
 )
+
+
+class ClassificationTimings:
+    """Aggregate wall time across the report and all faults in this invocation."""
+
+    def __init__(self):
+        self.started = perf_counter()
+        self.seconds = defaultdict(float)
+
+    @contextmanager
+    def measure(self, stage):
+        start = perf_counter()
+        try:
+            yield
+        finally:
+            self.seconds[stage] += perf_counter() - start
+
+    def print_summary(self):
+        total = perf_counter() - self.started
+        stages = [f'{name} {seconds:.3f}s' for name, seconds in self.seconds.items()]
+        stages.append(f'其他 {total - sum(self.seconds.values()):.3f}s')
+        print(f'分类耗时 {total:.3f}s（{"，".join(stages)}）', file=sys.stderr)
 
 
 def _classification_values(classification):
@@ -97,7 +122,7 @@ def _apply_knowledge_matches(target, matched, cases):
     target['label_matching']['knowledge_case_ids'] = candidate_ids
 
 
-def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None,classifier_model=None):
+def _label_legacy_report(payload, cases, log_dir, work_dir, api_base, classifier_model, timings):
     """Use the same extraction, ranking and decision entry points as LOO."""
     result = copy.deepcopy(payload)
     work_dir = Path(work_dir)
@@ -109,30 +134,33 @@ def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_b
     observed_payload = payload if faults else {**payload, 'faults': [payload]}
     query_identities = default_matching.identities(payload)
     if len(targets) > 1:
-        observations = _fault_observations(faults, log_dir)
+        observations = _fault_observations(faults, log_dir, timings)
     else:
-        observations = [default_matching.observe(observed_payload, log_dir)]
+        with timings.measure('特征提取'):
+            observations = [default_matching.observe(observed_payload, log_dir)]
     for (index, target), (query, structured, raw, context) in zip(targets, observations):
         candidate_cases = cases
         stem = 'report' if index is None else f'fault-{index}'
         hashes = _write_evidence(work_dir, stem, query, structured, raw, context)
-        if cases is not None:
-            if classifier_model is not None:
-                from classifier_matching import match as classify
-                matched=classify(query,cases,structured,raw,classifier_model)
-            else:matched = fixed_matching.match(query, cases, structured, raw)
-        else:
-            argv = [str(work_dir/(stem+'.json')), '--json', str(work_dir/(stem+'.matches.json'))]
-            if api_base:
-                argv += ['--api-base', api_base]
-            code = match_cases.main(argv)
-            if code:
-                raise ValueError(f'固定标签匹配失败，exit={code}')
-            matched = json.loads((work_dir/(stem+'.matches.json')).read_text())
-            candidate_cases = matched['case_envelopes']
-            if classifier_model is not None:
-                from classifier_matching import apply_classifier
-                matched = apply_classifier(matched, query, structured, raw, classifier_model)
+        with timings.measure('案例匹配与分类'):
+            if cases is not None:
+                if classifier_model is not None:
+                    from classifier_matching import match as classify
+                    matched = classify(query, cases, structured, raw, classifier_model)
+                else:
+                    matched = fixed_matching.match(query, cases, structured, raw)
+            else:
+                argv = [str(work_dir/(stem+'.json')), '--json', str(work_dir/(stem+'.matches.json'))]
+                if api_base:
+                    argv += ['--api-base', api_base]
+                code = match_cases.main(argv)
+                if code:
+                    raise ValueError(f'固定标签匹配失败，exit={code}')
+                matched = json.loads((work_dir/(stem+'.matches.json')).read_text())
+                candidate_cases = matched['case_envelopes']
+                if classifier_model is not None:
+                    from classifier_matching import apply_classifier
+                    matched = apply_classifier(matched, query, structured, raw, classifier_model)
         target['label_matching'] = {'policy': matched['policy'], 'decision': _audit_decision(matched['decision']),
             'retrieval_decision': _audit_decision(matched.get('retrieval_decision')), 'evidence_prefix': stem,
             'scope': 'fault' if index is not None else 'report',
@@ -148,9 +176,12 @@ def _label_legacy_report(payload, cases=None, log_dir=None, work_dir=None, api_b
 
 def _write_evidence(directory,stem,profile,structured,raw,context):
     values={'.json':profile,'.structured.json':structured,'.raw.json':raw,'.mined.json':context}
-    for suffix,value in values.items():
-        (directory/(stem+suffix)).write_text(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+'\n')
-    return {suffix:hashlib.sha256((directory/(stem+suffix)).read_bytes()).hexdigest() for suffix in values}
+    hashes = {}
+    for suffix, value in values.items():
+        content = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8')
+        (directory / (stem + suffix)).write_bytes(content)
+        hashes[suffix] = hashlib.sha256(content).hexdigest()
+    return hashes
 
 
 def _audit_decision(decision):
@@ -193,7 +224,7 @@ def _historical_classification(target, matched, cases, query_identities, compone
                 or set(case.get('identity') or ()) & query_identities):
             continue
         classification = classification_from_case_labels(case['label'], case.get('second_level_label'))
-        if classification[2] and (component is None or classification[1] == component):
+        if classification[2] and classification[1] == component:
             return classification, {'method': 'matched_case', 'supporting_case_ids': [case['id']],
                                     'reason': suggestion['reason']}
     return None, {'method': 'unresolved', 'reason': suggestion['reason']}
@@ -208,14 +239,14 @@ def _apply_label(target, matched, cases, query_identities):
     if decision['method'] == 'misoperation_rule':
         classification = classification_from_case_labels(decision['label'], decision.get('second_level_label'))
         selection = {'method': 'misoperation_rule', 'misoperation_codes': decision.get('misoperation_codes', [])}
+    elif component is None:
+        classification = component_path
+        selection = {'method': 'unresolved', 'reason': 'script_component_unresolved'}
     else:
         if 'type' not in conclusion:
             migrate_classification(conclusion)
-        if component is None:
-            draft = complete_classification(conclusion)
-        else:
-            draft_path = classification_from_case_labels(component, conclusion.get('type'))
-            draft = draft_path if draft_path[2] else None
+        draft_path = classification_from_case_labels(component, conclusion.get('type'))
+        draft = draft_path if draft_path[2] else None
         historical, selection = _historical_classification(target, matched, cases, query_identities, component)
         classification = draft or historical
         if draft:
@@ -224,12 +255,16 @@ def _apply_label(target, matched, cases, query_identities):
             if case_suggestion:
                 selection['case_suggestion'] = case_suggestion
         elif not historical and fallback is not None:
-            classification = complete_classification(fallback)
             field = f"{target.get('id') or 'conclusion'}.classification_fallback"
-            if not classification:
-                raise ValueError(f'{field}：必须填写 log_label.json 中同一条完整的 domain / component / type')
-            if component is not None and classification[:2] != component_path[:2]:
+            if not isinstance(fallback, dict):
+                raise ValueError(f'{field}：必须提供 type')
+            # 兼容携带完整路径的旧草稿；前两级始终来自脚本。
+            if any(key in fallback and fallback[key] != value
+                   for key, value in zip(('domain', 'component'), component_path[:2])):
                 raise ValueError(f'{field}：必须在脚本选定的「{component_path[0]} → {component}」下选择类型')
+            classification = classification_from_case_labels(component, fallback.get('type'))
+            if not classification[2]:
+                raise ValueError(f'{field}.type：须取自 log_label.json 的「{component}」')
             selection = {'method': 'catalog_fallback', 'reason': fallback.get('reason') or selection['reason']}
 
     if not classification:
@@ -241,7 +276,7 @@ def _apply_label(target, matched, cases, query_identities):
     }
 
 
-def _fault_observations(faults, log_dir, peer_witnesses=None, software_witnesses=None):
+def _fault_observations(faults, log_dir, timings, peer_witnesses=None, software_witnesses=None):
     """Partition original log rows by cited trace before running the shared extractors."""
     trace_ids = [default_matching.peer_activity.fault_trace_ids(fault) for fault in faults]
     owners = defaultdict(list)
@@ -250,42 +285,46 @@ def _fault_observations(faults, log_dir, peer_witnesses=None, software_witnesses
             owners[trace_id.encode()].append(index)
     with TemporaryDirectory() as tmp:
         directories = [Path(tmp) / str(index) for index in range(len(faults))]
-        files = (sorted(p for p in Path(log_dir).rglob('*') if p.is_file() and p.name.endswith(('.log', '.log.gz')))
-                 if owners and log_dir is not None else [])
-        for source in files:
-            relative = source.relative_to(log_dir)
-            opener = gzip.open if source.suffix == '.gz' else open
-            with opener(source, 'rb') as stream, ExitStack() as stack:
-                outputs = {}
-                for row in stream:
-                    fields = row.split(b'|', 7)
-                    if len(fields) != 8:
-                        continue
-                    for index in owners.get(fields[5].strip(), ()):
-                        if index not in outputs:
-                            path = directories[index] / relative
-                            path.parent.mkdir(parents=True, exist_ok=True)
-                            outputs[index] = stack.enter_context(opener(path, 'wb'))
-                        outputs[index].write(row)
+        with timings.measure('按 trace 切分日志'):
+            files = (sorted(p for p in Path(log_dir).rglob('*') if p.is_file() and p.name.endswith(('.log', '.log.gz')))
+                     if owners and log_dir is not None else [])
+            for source in files:
+                relative = source.relative_to(log_dir)
+                opener = gzip.open if source.suffix == '.gz' else open
+                with opener(source, 'rb') as stream, ExitStack() as stack:
+                    outputs = {}
+                    for row in stream:
+                        fields = row.split(b'|', 7)
+                        if len(fields) != 8:
+                            continue
+                        for index in owners.get(fields[5].strip(), ()):
+                            if index not in outputs:
+                                path = directories[index] / relative
+                                path.parent.mkdir(parents=True, exist_ok=True)
+                                outputs[index] = stack.enter_context(opener(path, 'wb'))
+                            outputs[index].write(row)
 
         for i, (fault, ids, directory) in enumerate(zip(faults, trace_ids, directories)):
-            observations = default_matching.observe({'faults': [fault]}, directory if directory.exists() else None,
-                peer_witness=None if peer_witnesses is None else peer_witnesses[i],
-                software_witness=None if software_witnesses is None else software_witnesses[i])
+            with timings.measure('特征提取'):
+                observations = default_matching.observe({'faults': [fault]}, directory if directory.exists() else None,
+                    peer_witness=None if peer_witnesses is None else peer_witnesses[i],
+                    software_witness=None if software_witnesses is None else software_witnesses[i])
             context = observations[3]
             context['provenance']['trace_filter'] = ids
             yield observations
 
 
-def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,classifier_model=None):
+def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None, classifier_model=None, *, timings=None):
     """Classify each fault from its own observations, with a report-wide audit record."""
+    if timings is None:
+        timings = ClassificationTimings()
     if cases is not None:
         cases = [match_cases.case_for_matching(case) for case in cases]
     api_base = api_base or os.environ.get('WITTY_API_BASE')
     model=classifier_model
     if isinstance(model,(str,Path)):model=default_matching.load_file(str(model))
     if model is not None and model.get('view') not in default_matching.CLASSIFIER_METHODS:
-        return _label_legacy_report(payload,cases,log_dir,work_dir,api_base,model)
+        return _label_legacy_report(payload, cases, log_dir, work_dir, api_base, model, timings)
     result=copy.deepcopy(payload);directory=Path(work_dir);directory.mkdir(parents=True,exist_ok=True)
     faults = result.get('faults')
     targets = list(enumerate(faults)) if isinstance(faults, list) and faults else [(None, result)]
@@ -294,32 +333,39 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
     observed_payload = payload if faults else {**payload, 'faults': [payload]}
     assets_dir=default_matching.model_registry.active_directory() or default_matching.ASSETS
     trace_groups = [default_matching.peer_activity.fault_trace_ids(f) for f in faults] if len(targets) > 1 else []
-    report_peer, fault_peers = default_matching.peer_activity.scan(log_dir, trace_groups)
+    with timings.measure('节点通信日志扫描'):
+        report_peer, fault_peers = default_matching.peer_activity.scan(log_dir, trace_groups)
     software = default_matching.software_evidence
     groups = [software.report_anchors(observed_payload)]
     if len(targets) > 1:
         groups.extend(software.anchors(f) for f in faults)
-    report_software, *fault_software = software.scan(log_dir, groups)
-    profile,structured,raw,context=default_matching.observe(observed_payload,log_dir,peer_witness=report_peer,
-                                                           software_witness=report_software)
+    with timings.measure('软件证据日志扫描'):
+        report_software, *fault_software = software.scan(log_dir, groups)
+    with timings.measure('特征提取'):
+        profile, structured, raw, context = default_matching.observe(
+            observed_payload, log_dir, peer_witness=report_peer, software_witness=report_software,
+            parallel=True,
+        )
     hashes=_write_evidence(directory,'report',profile,structured,raw,context)
     knowledge_cases = cases
     decision_cases = cases
     if cases is None and api_base:
-        knowledge_cases = match_cases.fetch_report_cases(api_base)
-        decision_cases = [case for case in knowledge_cases or []
-                          if case.get('status') == 'confirmed' and case.get('verification_closed')]
+        with timings.measure('案例库读取'):
+            knowledge_cases = match_cases.fetch_report_cases(api_base)
+            decision_cases = [case for case in knowledge_cases or []
+                              if case.get('status') == 'confirmed' and case.get('verification_closed')]
     query_identities = default_matching.identities(payload)
     report_files = context['provenance']['files']
     report_hash = default_matching.digest(sorted(f['sha256'] for f in report_files)) if report_files else None
 
     def match_observations(observations, scope, include_catalog):
         query, observed, raw_logs, mined = observations
-        return default_matching.match(
-            query, decision_cases, observed, raw_logs, mined, model=model, assets_dir=assets_dir,
-            query_identities=query_identities, knowledge_cases=knowledge_cases,
-            scope=scope, report_log_content_sha256=report_hash, include_catalog_candidates=include_catalog,
-        )
+        with timings.measure('案例匹配与分类'):
+            return default_matching.match(
+                query, decision_cases, observed, raw_logs, mined, model=model, assets_dir=assets_dir,
+                query_identities=query_identities, knowledge_cases=knowledge_cases,
+                scope=scope, report_log_content_sha256=report_hash, include_catalog_candidates=include_catalog,
+            )
 
     matched = match_observations((profile, structured, raw, context), 'report', len(targets) == 1)
     (directory/'report.matches.json').write_text(json.dumps(matched,ensure_ascii=False,indent=2)+'\n')
@@ -330,7 +376,7 @@ def label_report(payload,cases=None,log_dir=None,work_dir=None,api_base=None,cla
         _apply_label(target, matched, knowledge_cases, query_identities)
         _apply_knowledge_matches(target,matched,knowledge_cases)
     else:
-        for index, observations in enumerate(_fault_observations(faults, log_dir, fault_peers, fault_software)):
+        for index, observations in enumerate(_fault_observations(faults, log_dir, timings, fault_peers, fault_software)):
             target = faults[index]
             stem = f'fault-{index}'
             fault_hashes = _write_evidence(directory, stem, *observations)
@@ -354,22 +400,35 @@ def main(argv=None):
     parser.add_argument('--classifier-model',type=Path,help='覆盖默认分类器权重；退化路径为全特征余弦 K4')
     parser.add_argument('--allow-incomplete', action='store_true')
     parser.add_argument('--labels-only', action='store_true', help='只生成已应用固定标签的 JSON，不渲染 HTML')
+    parser.add_argument('--observations', type=Path, help='与取证草稿组装的逐故障观测 JSON，配合 --labels-only')
     args = parser.parse_args(argv)
+    timings = ClassificationTimings()
     payload = json.loads(args.data.read_text())
+    if args.observations:
+        if not args.labels_only:
+            parser.error('--observations 需要 --labels-only，取得定界后再补写报告正文')
+        try:
+            records = json.loads(args.observations.read_text(encoding='utf-8'))
+            payload = assemble_observations(payload, records, args.data.parent)
+        except (OSError, KeyError, ValueError) as error:
+            parser.error(str(error))
     bundle = json.loads(args.cases.read_text()) if args.cases else None
     cases = bundle.get('cases') if isinstance(bundle, dict) else bundle
     import render_report
-    from types import SimpleNamespace
     output = args.out
-    if output is None:
-        output = (args.data.with_name(args.data.stem+'.labelled.json') if args.labels_only else
-                  render_report.output_path(SimpleNamespace(out=None, kb_id=None, no_sidecar=False), payload))
-    if args.labels_only and output.resolve()==args.data.resolve():
+    if args.labels_only and output is None:
+        output = args.data.with_name(args.data.stem + '.labelled.json')
+    if args.observations and output.resolve() == args.observations.resolve():
+        parser.error('标签输出不能覆盖观测输入')
+    if args.labels_only and output.resolve() == args.data.resolve():
         parser.error('标签输出不能覆盖输入原稿')
-    work = output.with_name(output.stem+'.matching')
+    # 自动发布时由渲染器在校验成功后确定正式文件名。需补分类的中间稿留在临时目录。
+    work = (output.with_name(output.stem + '.matching') if output is not None else
+            Path(mkdtemp(prefix='witty-report-', suffix='.matching')))
     try:
-        labelled = label_report(payload, cases, args.log_dir, work, args.api_base,args.classifier_model)
+        labelled = label_report(payload, cases, args.log_dir, work, args.api_base, args.classifier_model, timings=timings)
     except ValueError as error:
+        timings.print_summary()
         parser.error(str(error))
     labelled_path = work/'labelled_report.json'
     unresolved = []
@@ -377,29 +436,48 @@ def main(argv=None):
         conclusion = fault.get('conclusion')
         if not complete_classification(conclusion):
             component = (conclusion or {}).get('component')
-            component_hint = f'脚本选定「{component}」' if component else '脚本未选出组件'
-            unresolved.append(f"{fault.get('id') or 'conclusion'}（{component_hint}）")
+            fault_id = fault.get('id') or 'conclusion'
+            if component:
+                unresolved.append(f"{fault_id} 需要补齐故障分类：仅在脚本选定的「{conclusion['domain']} → {component}」"
+                                  "下补选 classification_fallback.type 并说明 reason。")
+            else:
+                unresolved.append(f"{fault_id} 脚本未定界故障域与组件。请说明缺少的现场观测，取得新证据后再运行脚本。")
     if not unresolved:
         try:
-            attach_trace_counts(labelled, args.api_base or os.environ.get('WITTY_API_BASE'), args.trace_stats)
+            with timings.measure('Trace 统计'):
+                attach_trace_counts(labelled, args.api_base or os.environ.get('WITTY_API_BASE'), args.trace_stats)
         except (ValueError, OSError) as error:
+            timings.print_summary()
             parser.error(str(error))
     labelled_path.write_text(json.dumps(labelled, ensure_ascii=False, indent=2)+'\n')
+    timings.print_summary()
     if unresolved:
-        print(f"故障 {', '.join(unresolved)} 需要补齐故障分类。"
-              f"请查看 {labelled_path}，从 log_label.json 为已选组件补选类型，"
-              '组件未定时选择完整路径。将完整路径填入原稿对应故障的 classification_fallback 后重跑。',
-              file=sys.stderr)
+        print(*unresolved, f"中间结果 {labelled_path}", sep="\n", file=sys.stderr)
         return 2
+    for fault in labelled.get("faults") or [labelled]:
+        conclusion = fault["conclusion"]
+        selection = fault.get("label_matching", {}).get("fault_type_decision", {})
+        path = " → ".join(conclusion[key] for key in CLASSIFICATION_FIELDS)
+        print(f"{fault.get('id') or 'conclusion'}: {path}（域与组件由脚本确定；类型来源 {selection.get('method', '未记录')}；分类完整）", file=sys.stderr)
     if args.labels_only:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(labelled_path.read_text())
         print(output)
         return 0
-    render_args = [str(labelled_path), str(output)]
+    render_args = [str(labelled_path)]
+    if output is not None:
+        render_args.append(str(output))
     if args.allow_incomplete:
         render_args.append('--allow-incomplete')
-    return render_report.main(render_args)
+    else:
+        validation = render_report.main([str(labelled_path), '--validate-only'])
+        if validation:
+            return validation
+        render_args.append('--check-sections')
+    status = render_report.main(render_args)
+    if status == 0 and output is None:
+        shutil.rmtree(work)
+    return status
 
 
 if __name__=='__main__':

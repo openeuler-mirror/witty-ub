@@ -45,7 +45,7 @@ allowed-tools: >
 初始关键词检索本地经验，作为**先验假设**输入（不能替代现场证据）：
 
 ```bash
-cd witty_ub_diagnostician/.opencode/skills/experience-skill/scripts
+cd "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/scripts"
 # 关键词随用户问题替换（如 P99、慢查询、延迟升高、超时）
 uv run experience-skill search-experiences \
     --query "P99 延迟升高 慢查询" --type SKILL --top-k 5
@@ -206,7 +206,7 @@ python3 brpc_stage_drill.py <日志目录|zip> --slow-ms 20 --failed-only --top 
 （如具体异常组件名、Host、时延分量、关键日志短语）再次检索：
 
 ```bash
-cd witty_ub_diagnostician/.opencode/skills/experience-skill/scripts
+cd "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/scripts"
 uv run experience-skill search-experiences \
     --query "worker_query_meta latency P99" --type SKILL --top-k 5
 ```
@@ -220,7 +220,7 @@ uv run experience-skill search-experiences \
 3. **不得**将经验库的结论直接当作现场证据；必须写明：
    "经验库 X 建议根因为 Y，但本次现场证据是 Z，两者相符/不符，故……"
 
-回答定界或根因问题时，按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)给出三级标签和排序后的可能原因。
+回答定界或根因问题时，按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)逐字引用脚本确定的故障域与组件，只在该定界下解释可能原因。脚本未定界时只说明已知观测和证据缺口。
 
 ---
 
@@ -286,7 +286,7 @@ uv run experience-skill search-experiences \
 
 凡引用 `experience-skill`（SKILL/WIKI）的内容——根因假设、处理建议、
 阈值/基线参考——**每条**都必须按统一 JSON 模板逐条记录；记录将被
-`diagnostic-report-generation` 采集写入报告 `chapter_0_experience_refs` 章节。
+`diagnostic-report-generation` 使用报告顶层 `experience_refs[]` 保存这些记录，在诊断工作追踪中展示。
 
 **完整 JSON 模板、字段说明与铁律见
 `experience-skill/references/CITATION_TEMPLATE.md`**。铁律要点：用了必记且

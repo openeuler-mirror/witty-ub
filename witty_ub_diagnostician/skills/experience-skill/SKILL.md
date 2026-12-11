@@ -31,7 +31,7 @@ metadata:
     - reusable-workflows
     - troubleshooting
     - reference
-allowed-tools: Bash(uv:*) Bash(cat:*) Bash(ls:*) Bash(cd:*) Bash(grep:*) Bash(find:*) Bash(echo:*)
+allowed-tools: Bash(sh *experience-skill/search.sh *) Bash(uv:*) Bash(cat:*) Bash(ls:*) Bash(cd:*) Bash(grep:*) Bash(find:*) Bash(echo:*)
 ---
 
 # experience-skill
@@ -42,21 +42,14 @@ allowed-tools: Bash(uv:*) Bash(cat:*) Bash(ls:*) Bash(cd:*) Bash(grep:*) Bash(fi
 
 ### 步骤 1：提取关键词并检索本地知识库
 
-从用户问题中提取核心关键词（如用户问 "Python API 冲突导致 dnf 无法使用"，则提取 "Python API" "dnf" "冲突" 等），然后执行检索命令（在 SKILL.md 所在目录的 `scripts/` 子目录下执行）：
+从用户问题中提取核心关键词（如用户问 "Python API 冲突导致 dnf 无法使用"，则提取 "Python API" "dnf" "冲突" 等），从任意目录用此 Skill 内的 search.sh 检索。使用 Skill 的绝对路径，或在仓库根目录使用下式：
 
 ```bash
-cd scripts
-uv run experience-skill search-experiences \
-    --query "<关键词>" \
-    --type SKILL \
-    --top-k 5
+sh "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/search.sh" \
+    --query "<关键词>" --type SKILL --top-k 5
 ```
 
-> **执行入口唯一**：本 CLI 的依赖（fastapi / pydantic / pyyaml 等）只装在
-> `scripts/.venv` 里，必须用上面的 `uv run experience-skill` 执行；若 `uv` 不可用，
-> 退路是 `scripts/.venv/bin/python -m experience_skill_cli.cli <子命令>`。
-> 禁止用系统 `python3 -m ...`、`PYTHONPATH=src python3 ...` 直跑本 CLI：系统
-> `/usr/bin/python3` 没有这些依赖，必然报 `ModuleNotFoundError: No module named 'yaml'`。
+> 检索省略 `--type` 时默认 SKILL；检索 Wiki 时传 `--type WIKI`。
 >
 > 默认启用**混合检索**：同时搜索元数据（FTS5）和正文内容（grep）。结果中会标注匹配来源（元数据+正文 / 仅元数据 / 仅正文）。
 >
@@ -65,7 +58,7 @@ uv run experience-skill search-experiences \
 如果问题涉及文档参考资料，同时检索 Wiki：
 
 ```bash
-uv run experience-skill search-experiences \
+sh "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/search.sh" \
     --query "<关键词>" \
     --type WIKI \
     --top-k 5
@@ -75,7 +68,7 @@ uv run experience-skill search-experiences \
 
 ### 步骤 2：读取并优先使用本地知识
 
-- 如果检索结果命中（`找到 N 条结果` > 0），按 `来源` 字段路径读取对应文档：
+- 如果检索结果命中（`找到 N 条结果` > 0），按输出的 `文档` 绝对路径读取对应段落：
   - Skill：读取 `data/skill_hub/<skill-name>/skill_def.md` 获取完整内容
   - Wiki：读取 `data/wiki_hub/<wiki-name>.md` 获取完整内容
 - **必须**以本地知识库内容作为回答的**主要依据**

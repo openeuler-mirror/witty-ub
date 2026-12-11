@@ -43,6 +43,98 @@ def report_data() -> dict:
 
 
 class RenderReportCliTest(unittest.TestCase):
+    def test_null_incident_summary_blocks_validation_and_publication(self):
+        data = report_data()
+        with tempfile.TemporaryDirectory() as temp:
+            source, output = Path(temp, "draft.json"), Path(temp, "report.html")
+            for summary in (None, {"one_line_conclusion": None}):
+                data["incident_summary"] = summary
+                source.write_text(json.dumps(data), encoding="utf-8")
+                for option in ("--validate-only", str(output)):
+                    with self.subTest(summary=summary, option=option), redirect_stderr(io.StringIO()) as stderr:
+                        self.assertEqual(render_report.main([str(source), option]), 2)
+                        self.assertIn("incident_summary", stderr.getvalue())
+                        self.assertFalse(output.exists())
+                        self.assertFalse(output.with_suffix(".json").exists())
+
+    def test_one_line_conclusions_require_text(self):
+        data = report_data()
+        conclusion = data["faults"][0]["conclusion"]
+        flat = {**data, "conclusion": conclusion}
+        del flat["faults"]
+        for value in (None, "", " \t", "null", "None", 1, []):
+            with self.subTest(value=value):
+                conclusion["one_line_conclusion"] = value
+                data["incident_summary"] = {"one_line_conclusion": value}
+                errors, _ = render_report.validate(data)
+                self.assertTrue(any("incident_summary.one_line_conclusion" in e for e in errors))
+                self.assertTrue(any("faults[0].conclusion.one_line_conclusion" in e for e in errors))
+                self.assertTrue(any("conclusion.one_line_conclusion" in e for e in render_report.validate(flat)[0]))
+        del conclusion["one_line_conclusion"]
+        self.assertTrue(any("conclusion.one_line_conclusion" in e for e in render_report.validate(flat)[0]))
+
+    def test_single_fault_summary_uses_conclusion_when_only_metadata_is_present(self):
+        data = report_data()
+        data["incident_summary"] = {"primary_fault_id": "F01", "fault_count": 1}
+        render_report.normalize_compat(data)
+        self.assertEqual(render_report.validate(data)[0], [])
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        self.assertIn('<div class="hero-summary-text">用于验证 JSON 契约</div>', html)
+        self.assertEqual(html.count('<div class="conclusion-text">用于验证 JSON 契约</div>'), 2)
+
+    def test_multi_fault_requires_its_own_summary_even_with_valid_fault_conclusions(self):
+        data = report_data()
+        data["faults"].append({**data["faults"][0], "id": "F02", "role": "independent"})
+        data["fault_relations"] = [{"from": "F01", "to": "F02", "type": "independent", "evidence": "不同节点"}]
+        data["incident_summary"] = {"fault_count": 2}
+        self.assertTrue(any("incident_summary.one_line_conclusion" in e for e in render_report.validate(data)[0]))
+        data["incident_summary"]["one_line_conclusion"] = "两个节点分别出现故障"
+        self.assertEqual(render_report.validate(data)[0], [])
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        self.assertIn('<div class="hero-summary-text">两个节点分别出现故障</div>', html)
+        self.assertIn('<div class="conclusion-text">两个节点分别出现故障</div>', html)
+
+    def test_incomplete_preview_marks_missing_summary_and_conclusion(self):
+        data = report_data()
+        data["incident_summary"] = {"one_line_conclusion": None}
+        data["faults"][0]["conclusion"]["one_line_conclusion"] = None
+        with tempfile.TemporaryDirectory() as temp:
+            source, output = Path(temp, "draft.json"), Path(temp, "report.html")
+            source.write_text(json.dumps(data), encoding="utf-8")
+            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                self.assertEqual(render_report.main([str(source), str(output), "--allow-incomplete"]), 0)
+            html = output.read_text(encoding="utf-8")
+            self.assertIn('<div class="hero-summary-text">事件摘要待补充</div>', html)
+            self.assertIn('<div class="conclusion-text">事件摘要待补充</div>', html)
+            self.assertIn('<div class="conclusion-text">故障结论待补充</div>', html)
+
+    def test_spec_accepts_json_keys_and_deduplicates_aliases(self):
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = render_report.main(["--spec", "incident_summary,incident,knowledge_matches,share_bar"])
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout.getvalue().count("### incident"), 1)
+        for field in ("incident_summary{", "knowledge_matches[]", "share_bar.cls"):
+            self.assertIn(field, stdout.getvalue())
+
+    def test_experience_citation_and_rendered_section_check(self):
+        data = report_data()
+        ref = {"experience_id": "51667dc4-7ca6-40ec-89a9-00d72ff48417", "experience_type": "WIKI",
+               "name": "RDMA <现场>", "source_path": "data/wiki_hub/test.md", "search_query_used": "RPC",
+               "used_in_stage": "stage_5_knowledge", "keywords_matched": ["RPC"],
+               "adoption_status": "adopted_as_suggestion", "conflict_with_curated_knowledge": False,
+               "content_quoted": "示例", "how_used_in_diagnosis": "核对日志", "confidence_on_reference": 0.7,
+               "confidence_reason": "部分吻合"}
+        data["experience_refs"] = [ref]
+        self.assertEqual(render_report.validate(data)[0], [])
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        self.assertIn("RDMA &lt;现场&gt;", html)
+        render_report.check_rendered_sections(data, html)
+        with self.assertRaises(render_report.Fatal):
+            render_report.check_rendered_sections(data, html.replace("workflow-step experience-ref", "workflow-step"))
+        ref["conflict_with_curated_knowledge"] = True
+        self.assertTrue(any("conflict_detail" in e for e in render_report.validate(data)[0]))
+
     def test_time_hotspot_accepts_normalized_heights_in_both_modes(self):
         for mode in ("fault", "latency"):
             with self.subTest(mode=mode):
@@ -261,6 +353,7 @@ class RenderReportCliTest(unittest.TestCase):
             **primary, "id": "F02", "role": "secondary", "confidence": 0.61,
             "conclusion": {
                 "first_level_label": "硬件故障", "second_level_label": "网卡故障-丢包",
+                "one_line_conclusion": "次生故障出现网卡丢包",
                 "affected_scope_pct": 18, "affected_scope_desc": "次生故障范围",
             },
         }

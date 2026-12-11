@@ -46,6 +46,33 @@ def fixtures():
 
 
 class DefaultPolicyTests(unittest.TestCase):
+    def test_parallel_observations_match_serial_including_provenance(self):
+        data = report_data()
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            row = '2026-11-18T00:00:00 | I | access_recorder.cpp:12 | host | 1:2 | trace | cluster | totalUs=1000\n'
+            (logs / 'ds_client.log').write_text(row)
+            with gzip.open(logs / 'worker.log.gz', 'wt') as stream:
+                stream.write(row.replace('| I |', '| E |').replace('totalUs=1000', 'timeout=20ms'))
+            expected = engine.observe(data, logs)
+            with patch.object(extraction, 'scan', side_effect=AssertionError('unexpected serial scan')):
+                self.assertEqual(engine.observe(data, logs, parallel=True), expected)
+            with patch.object(engine, 'ProcessPoolExecutor', side_effect=PermissionError):
+                self.assertEqual(engine.observe(data, logs, parallel=True), expected)
+
+    def test_parallel_observations_reject_different_log_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            path = logs / 'worker.log'
+            path.write_text('original\n')
+            original = extraction.v1.scan(logs)
+            path.write_text('updated\n')
+            with patch.object(engine, 'ProcessPoolExecutor') as pool:
+                worker = pool.return_value.__enter__.return_value
+                worker.submit.return_value.result.return_value = original
+                with self.assertRaisesRegex(ValueError, 'Log files changed'):
+                    engine.observe(report_data(), logs, parallel=True)
+
     def test_peer_success_requires_target_cluster_distinct_trace_and_time_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -491,10 +518,25 @@ class DefaultPolicyTests(unittest.TestCase):
             self.assertEqual(result['faults'][0]['conclusion']['domain'],'硬件')
             self.assertEqual(result['label_matching']['retrieval_decision']['label'],'Worker故障')
             self.assertEqual(result['label_matching']['decision']['method'], 'numeric_units_classifier')
-            self.assertIn('分类依据：字典兜底（待核实）',html)
+            self.assertIn('故障类型依据：字典兜底（待核实）',html)
             self.assertNotIn('余弦 K4 参考投票：Worker故障',html)
             self.assertIn('分类器与参考投票结果不同',html)
             self.assertTrue(result['label_matching']['disagreement'])
+
+    def test_invalid_case_filters_stop_before_any_http_request(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(match_cases, '_http_json') as http:
+            path = Path(tmp) / 'features.json'
+            for features, flags in [
+                ({'min_confidence': '0.8'}, []),
+                ({'min_confidence': 1.1}, []),
+                ({'fault_type': 'brpc'}, []),
+                ({'operation': 'GET / SET'}, ['--operation-filter']),
+                ({}, ['--source', 'legacy']),
+            ]:
+                with self.subTest(features=features, flags=flags):
+                    path.write_text(json.dumps(features))
+                    self.assertEqual(match_cases.main([str(path), *flags]), 2)
+            http.assert_not_called()
 
     def test_http_matching_uses_numeric_sidecar_and_same_fallback(self):
         q,s,r,c,model,bank=fixtures()

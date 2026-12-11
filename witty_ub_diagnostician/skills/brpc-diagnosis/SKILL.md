@@ -36,7 +36,7 @@ allowed-tools: >
 初始关键词检索本地经验(先验假设,不能替代现场证据):
 
 ```bash
-cd /var/witty-ub/witty_ub_diagnostician/.opencode/skills/experience-skill/scripts
+cd "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/scripts"
 # 关键词随用户问题替换(如 ubsocket、umq、urma、线程异常)
 uv run experience-skill search-experiences \
     --query "BRPC 故障诊断 ubsocket" --type SKILL --top-k 5
@@ -157,7 +157,7 @@ BRPC 详情响应中的证据分层:
 
 ### 5.2 根因综合输出
 
-按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)给出三级标签和排序后的可能原因。每条候选根因必须具备:
+按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)逐字引用脚本确定的故障域与组件，只在该定界下解释可能原因。脚本未定界时只说明已知观测和证据缺口。每条候选根因必须具备:
 1. **现场证据**(≥1 条来自 hits / pod-events / thread-events 的事实数据)
 2. **故障模式匹配**(failure_modes 中的命中记录)
 3. **反证检查**(尝试证伪未果的验证步骤)
@@ -170,7 +170,7 @@ BRPC 详情响应中的证据分层:
 **在形成候选根因之后**,用阶段二~五发现的更精确关键词再次检索:
 
 ```bash
-cd /var/witty-ub/witty_ub_diagnostician/.opencode/skills/experience-skill/scripts
+cd "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/scripts"
 uv run experience-skill search-experiences \
     --query "ubsocket 连接超时 failure_mode" --type SKILL --top-k 5
 ```
@@ -248,7 +248,7 @@ uv run experience-skill search-experiences \
 
 凡引用 `experience-skill`(SKILL/WIKI)的内容,都必须按统一 JSON 模板逐条记录
 (含 `conflict_with_curated_knowledge` / `conflict_detail` 字段);记录将被
-`diagnostic-report-generation` 采集写入报告 `chapter_0_experience_refs` 章节。
+`diagnostic-report-generation` 使用报告顶层 `experience_refs[]` 保存这些记录，在诊断工作追踪中展示。
 
 **完整 JSON 模板、字段说明与铁律见
 `experience-skill/references/CITATION_TEMPLATE.md`**。铁律要点:用了必记且

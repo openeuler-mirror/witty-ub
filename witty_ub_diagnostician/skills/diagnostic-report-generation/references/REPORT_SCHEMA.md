@@ -36,7 +36,9 @@
 > 报告正文契约已迁至 `render_report.py --spec` + `REPORT_BLOCKS.md`（九板块）；
 > 本节保留旧版章节字段供历史报告追溯，**新报告不要按本节组织数据**。
 
-### 2.0 chapter_0_experience_refs（经验库引用标注，强制章节）
+### 2.0 chapter_0_experience_refs（旧版经验库引用结构）
+
+当前报告使用顶层 `experience_refs[]`，渲染在诊断工作追踪内。字段以 `render_report.py --spec experience_refs` 和经验 Skill 的 CITATION_TEMPLATE.md 为准。
 
 | 字段 | 类型 | Required | 约束 |
 |------|------|----------|------|
