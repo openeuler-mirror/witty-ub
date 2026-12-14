@@ -247,9 +247,7 @@ GET/SET 各一套，展示 Top 错误码构成和时间窗 × 错误码热力表
 最终报告的 `domain`、`component`、`type` 是必填的非空字符串，取自
 [log_label.json](log_label.json) 同一记录的三个对应字段。
 例如 Worker 进程退出对应 `软件`、`Worker故障`、`Worker故障-进程退出`。
-草稿可用 `null` 表示证据不足。生成器优先采用脚本选出的组件，再依次从 Agent 草稿、匹配案例
-和字典兜底中补齐该组件下的类型。分类规则见 [SKILL.md「故障分类」](../SKILL.md#故障分类)。
-影响范围字段沿用原有百分比与描述口径。
+草稿中 domain 与 component 留空。逐故障定界以脚本结果为准；Agent 围绕该结果解释证据。类型按同一组件下的有效草稿类型、匹配案例类型和字典兜底类型选取。脚本未定界时说明缺少的现场观测。
 
 ```json
 {
@@ -542,6 +540,8 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 
 ## 板块 8：诊断工作追踪 (workflow)
 
+经验库引用写入报告顶层 `experience_refs[]`，由此板块展示。用 `render_report.py --spec experience_refs` 查字段，并按 [经验引用模板](../../experience-skill/references/CITATION_TEMPLATE.md) 填写。
+
 ```json
 {
   "session_id": "sess-abc123",
@@ -566,7 +566,7 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
     },
     {
       "title": "Step 4 定向验证",
-      "api_calls": ["POST /failure_mode/by_ids", "POST /log_failure_event_result/list_log_events (page_cnt=5)"],
+      "api_calls": ["GET /failure_mode/{failure_mode_id}", "POST /log_failure_event_result/list_log_events (kb_id, trace_ids)"],
       "result": "确认 etcd 连接超时，排除其他候选"
     },
     {
@@ -721,11 +721,10 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 
 **数据来源和注意事项**
 - `top_error_codes` / `top_pods` / `top_hosts`: `POST /stats/error_codes`（`items[]` 的
-  `status_code`+`trace_cnt`，`name` 经 `GET /failure_mode/status_code/{code}` 补全，
+  `status_code`+`trace_cnt`，可用 `GET /failure_mode/status_code/{code}` 的 `result.status_code_info.symptom` 说明码义，
   `pct` = `trace_cnt` / 各码合计）、`POST /stats/pods`（`items[]` 的 `pod_ip`/`host`+`fault_trace_cnt`，
   `pct` = `fault_trace_cnt` / 故障 trace 合计；`top_hosts` 由 `items[]` 按 `host` 归并求和后取 Top）；
-  全量 DB 侧精确聚合，不受 `/trace/list` 页内截断；`top_failure_domains` 由 `top_error_codes`
-  经 `GET /failure_mode/status_code/{code}` 映射 `failure_domain` 归并；四项均为纯 CSS 环形饼图，2×2 网格
+  全量 DB 侧精确聚合，不受 `/trace/list` 页内截断；`top_failure_domains` 按已核对的码与故障模式映射，取 `GET /failure_mode/{failure_mode_id}` 的 `result.failure_mode.failure_domain` 归并；映射不足时留缺；四项均为纯 CSS 环形饼图，2×2 网格
 - `pct` 是百分比数值（不带 `%` 符号），各项按占比降序；**只填 Top N**（错误码/Pod/Host 取 Top 5，
   故障域全量），余量模板自动补灰色「其他」扇区（四舍五入到 100%，无需手工补齐）
 - `dist_total`: 可选，饼图中心总量数字（如 `"3,421"`），不填则中心留白；四个饼图共用
@@ -759,8 +758,7 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 ## 板块 9：源码分析
 
 **数据来源和注意事项**
-- `component`: 来自 `brpc_diag_node` 表或 failure_mode 知识库；源码通过
-  `GET /diagnosis/component_src/{component}/{filename}` 获取（后端暂未落地，不可用时 `source_code` 设 `null`）
+- `component`: 来自 `brpc_diag_node` 表或 failure_mode 知识库；源码取自已有组件仓库，缺少对应源码时 `source_code` 设 `null`
 - `call_chain`: 2~4 个节点，按调用方向排列（入口 → 中间调用 → 故障点）
   - `role`: `entry`（灰）/ `intermediate`（蓝）/ `fault-point`（红，全链唯一且在最后）
   - `call_site`: 本节点调用下一函数的代码位置（文件:行号），显示在节点间连接器上；末节点不填
@@ -775,14 +773,16 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 
 ## 报告数据来源速查
 
+实际请求的参数位置、JSON 类型和返回字段见[查询 API 速查](../../case-matching/references/QUERY_API.md)。
+
 | 数据 | 来源 |
 |------|------|
 | 基本信息和任务状态 | `GET /log_kb/{kb_id}`, `POST /log_file/list/{kb_id}`, `GET /task/{task_id}` |
 | 组件定位 | `POST /stats/stages`（必传 `kb_id`，可选 `log_id`；`operation` GET→8 桶 / SET→5 桶，各调一次、禁止混合归桶；返回 `fail_cnt` 通断面、`success_cnt`+`trace_cnt` 时延面、`p50/p90/max_ms` 证据耗时与 `client_*` 对照、`top_traces[]` 桥接） |
 | 统计分布 | `POST /stats/error_codes` / `POST /stats/pods` / `POST /stats/heatmap` / `POST /stats/links`（源目对，多数数据源目为空时 total=0 属数据事实） |
 | 主问题归因 | `POST /stats/stages` 的 `items[]`：每条问题 trace 按最大瓶颈阶段归入唯一桶；GET 桶序：RPC网络/RPC排队/QueryMeta/URMA/Data Worker服务端处理/Client/Worker交叉窗口未细分/未解释残差/URMA超时；SET 桶序：SET·URMA超时/SET·数据面未观测/SET·未解释残差/SET·客户端SDK段/SET·Worker写处理 |
-| 故障模式和知识库 | `POST /failure_mode/by_ids`, `GET /failure_mode/status_code/{status_code}` |
+| 故障模式和知识库 | `GET /failure_mode/{failure_mode_id}`, `GET /failure_mode/status_code/{status_code}` |
 | 经验库 | experience-skill 检索结果（复用诊断 Skill 的附录 A） |
-| 代表 trace 证据 | `POST /log_failure_event_result/list_trace_events` (page_cnt=5), `POST /log_failure_event_result/list_log_events` (page_cnt=5)；取到的代表 trace 必须落到 `faults[].evidence_traces[]`（见上文"evidence_traces 块"），只写在 `reasoning_chain[].evidence` 自由文本里等于没落地 |
-| BRPC 源码 | `GET /diagnosis/component_src/{component}/{filename}`（规划接口，暂未落地；不可用时 `source_code` 设 `null`） |
+| 代表 trace 证据 | `POST /log_failure_event_result/list_trace_events` (page_cnt=5), `POST /log_failure_event_result/list_log_events`（kb_id、trace_ids，可选 log_id）；取到的代表 trace 必须落到 `faults[].evidence_traces[]`（见上文"evidence_traces 块"），只写在 `reasoning_chain[].evidence` 自由文本里等于没落地 |
+| BRPC 源码 | 本地组件仓库中与故障模式关联的源码；未取得时 `source_code` 设 `null` |
 | 历史案例 | `POST /diag_case_library/search`（默认，只返回已人工确认案例；`kb_id` 可空 = 跨库召回）；无结果时才降级 `POST /diagnosis_case/search` 并标注未经确认 |

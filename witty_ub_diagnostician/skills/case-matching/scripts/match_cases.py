@@ -527,17 +527,32 @@ def _build_recall_query(features: dict, source: str = SOURCE_LIBRARY, misoperati
     if source == SOURCE_LEGACY and not kb_id:
         raise ValueError("legacy 通道的 kb_id 必填，且必须是真实存在的知识库 ID")
     if kb_id:
+        if not isinstance(kb_id, str):
+            raise ValueError("kb_id 须为知识库 ID 字符串")
         query["kb_id"] = kb_id
 
     if features.get("fault_type"):
-        query["fault_type"] = features["fault_type"]  # latency/connectivity/mixed/unknown
-    if features.get("min_confidence") is not None:
-        query["min_confidence"] = features["min_confidence"]
+        fault_type = features["fault_type"]
+        if not isinstance(fault_type, str):
+            raise ValueError("fault_type 须为字符串")
+        if source == SOURCE_LIBRARY and fault_type not in ("latency", "connectivity", "mixed", "unknown"):
+            raise ValueError("library 的 fault_type 可选 latency、connectivity、mixed、unknown")
+        query["fault_type"] = fault_type
+    confidence = features.get("min_confidence")
+    if confidence is not None:
+        if type(confidence) not in (float, int):
+            raise ValueError("min_confidence 须为 JSON 数值")
+        if source == SOURCE_LIBRARY and not 0 <= confidence <= 1:
+            raise ValueError("library 的 min_confidence 范围为 0～1")
+        query["min_confidence"] = confidence
 
     if source == SOURCE_LIBRARY:
         operation = features.get("operation")
         if OPERATION_FILTER_ENABLED and operation and str(operation).strip():
-            query["operation"] = _normalize_operation(operation)
+            operation = _normalize_operation(operation)
+            if operation not in ("GET", "SET", "MIXED", "N/A"):
+                raise ValueError("--operation-filter 的 operation 可选 GET、SET、MIXED、N/A")
+            query["operation"] = operation
         if misoperation:
             query["first_level_label"] = MISOPERATION_FIRST_LEVEL
             query["second_level_label"] = MISOPERATION_SECOND_LEVEL

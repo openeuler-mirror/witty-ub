@@ -169,7 +169,7 @@ class LatencyFeaturesTest(unittest.TestCase):
         data = self.report_data()
         self.assertEqual(render_report.validate(data)[0], [])
         flat = {k: v for k, v in data.items() if k != "faults"}
-        flat.update(conclusion={"first_level_label":None,"second_level_label":None}, latency=data["faults"][0]["latency"])
+        flat.update(conclusion=data["faults"][0]["conclusion"], latency=data["faults"][0]["latency"])
         self.assertEqual(render_report.validate(flat)[0], [])
         flat["latency"]["stages"][0]["features"]["distribution"]["p99_ms"] = 100
         self.assertTrue(render_report.validate(flat)[0])
@@ -198,7 +198,8 @@ class LatencyFeaturesTest(unittest.TestCase):
                 "statistics": {}, "workflow": {"steps": []},
                 "faults": [{"id": "F01", "title": "测试故障", "role": "primary",
                             "status": "suspected", "severity": "P2", "category": "latency",
-                            "conclusion": {"first_level_label": None, "second_level_label": None},
+                            "conclusion": {"first_level_label": None, "second_level_label": None,
+                                           "one_line_conclusion": "测试阶段出现时延异常"},
                             "latency": {"stages": [{"name": "测试阶段", "status": "warn", "features": features()}]}}]}
 
     def test_actual_render_sidecar_flat_compatibility_and_escaping(self):
@@ -239,7 +240,7 @@ class LatencyFeaturesTest(unittest.TestCase):
             sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
             self.assertEqual(sidecar["faults"][0]["latency"]["stages"][0]["features"], f)
             flat = {k: v for k, v in data.items() if k != "faults"}
-            flat.update(conclusion={"first_level_label":None,"second_level_label":None}, latency=data["faults"][0]["latency"])
+            flat.update(conclusion=data["faults"][0]["conclusion"], latency=data["faults"][0]["latency"])
             source.write_text(json.dumps(flat), encoding="utf-8")
             with patch.dict("os.environ", {"WITTY_REPORT_DIR": temp}), \
                     patch.object(render_report, "report_states", lambda _slug: _UnconfirmedStates()), \

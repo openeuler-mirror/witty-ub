@@ -5,7 +5,7 @@ brpc-diagnosis）共享的经验引用标注规范。**任何时候**引用了
 `experience-skill` 知识库（SKILL 或 WIKI）的内容——无论用于根因假设、
 处理建议、错误码含义辅助判断、还是参考了阈值/基线——都必须按本模板
 记录**每条**引用。该记录将被 `diagnostic-report-generation` Skill 直接
-采集并写入报告的 `chapter_0_experience_refs` 章节。
+从报告顶层 `experience_refs[]` 读取，在诊断工作追踪中展示。
 
 ## JSON 模板（每条引用一个对象，汇总为数组）
 
@@ -14,18 +14,18 @@ brpc-diagnosis）共享的经验引用标注规范。**任何时候**引用了
   "experience_refs": [
     {
       "experience_id": "<来自 Experience.id 的 UUID，必填>",
-      "experience_type": "SKILL | WIKI",
+      "experience_type": "WIKI",
       "name": "<来自 Experience.name>",
       "source_path": "<来自 Experience.source，如 data/skill_hub/ds-kv-cache-diagnosis/skill_def.md>",
       "keywords_matched": ["<检索该条经验时用的关键词，用于可追溯>"],
       "search_query_used": "<完整的 search-experiences --query 值>",
-      "used_in_stage": "<按所用 Skill 的阶段枚举填写，见下表>",
-      "adoption_status": "adopted_as_evidence | adopted_as_suggestion | considered_not_adopted",
-      "conflict_with_curated_knowledge": true | false,
+      "used_in_stage": "stage_0_pre_search",
+      "adoption_status": "adopted_as_suggestion",
+      "conflict_with_curated_knowledge": false,
       "conflict_detail": "<仅 conflict=true 时必填，说明与 `GET /failure_mode/status_code/{status_code}` / `GET /failure_mode/{failure_mode_id}` 的哪条内容冲突、最终如何取舍>",
       "content_quoted": "<直接引用经验中的原文片段，≤200字；严禁超长粘贴>",
       "how_used_in_diagnosis": "<一句话说明：用在根因排序/处理方案/错误码辅助判断……，如 采用该经验的 ETCD 续约失败周期=5min 特征匹配本次尖峰周期>",
-      "confidence_on_reference": 0.0 ~ 1.0,
+      "confidence_on_reference": 0.7,
       "confidence_reason": "<为何信任此条：与现场证据相符 / 与 curated failure_mode 一致 / 有历史案例佐证>"
     }
   ]
@@ -76,4 +76,4 @@ brpc-diagnosis）共享的经验引用标注规范。**任何时候**引用了
    `GET /failure_mode/status_code/{status_code}` 和
    `GET /failure_mode/{failure_mode_id}` 是后端自带的 curated 知识库，
    不属于 experience-skill，**不要**在本模板标注。二者的使用和引用
-   在报告 chapter_6_relations 中记录。
+   在对应故障的 knowledge_matches 中记录。

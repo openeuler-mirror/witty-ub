@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
 import html as html_lib
 from html.parser import HTMLParser
@@ -39,10 +40,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from error_features import validate_error
+from fault_observations import add_explanation
 from fault_classification import (
     CLASSIFICATION_FIELDS,
     classification_from_case_labels,
     complete_classification,
+    fault_taxonomy,
     migrate_classification,
     primary_fault,
     taxonomy_error,
@@ -236,9 +239,17 @@ def _check_enum(path, value, enum, errors, required=True):
         errors.append(f"{path}: {value!r} 不是合法取值（{'|'.join(enum)}）")
 
 
-def _check_fault_classification(path, conclusion, errors):
+def _summary_text(value):
+    if not isinstance(value, str) or value.strip().lower() in ("", "null", "none"):
+        return ""
+    return value
+
+
+def _check_conclusion(path, conclusion, errors):
     if not isinstance(conclusion, dict):
         return
+    if not _summary_text(conclusion.get("one_line_conclusion")):
+        errors.append(f"{path}.one_line_conclusion: 必须填写非空的故障结论")
     # Older callers may validate a saved report directly, before normalization.
     if "domain" not in conclusion and "first_level_label" in conclusion:
         return
@@ -262,7 +273,13 @@ def _check_fixed_label(path, target, errors):
     matching = target.get("label_matching") or {}
     selection = matching.get("fault_type_decision")
     conclusion = target.get("conclusion")
-    if not isinstance(selection, dict) or not isinstance(conclusion, dict):
+    if not isinstance(conclusion, dict):
+        return
+    decision = matching.get("decision") or {}
+    script_domain, script_component, _ = classification_from_case_labels(decision.get("label"), None)
+    if script_component and (conclusion.get("domain"), conclusion.get("component")) != (script_domain, script_component):
+        errors.append(f"{path}.conclusion: domain / component 必须与脚本定界结果一致")
+    if not isinstance(selection, dict):
         return
     if "classification" in selection:
         actual = complete_classification(conclusion)
@@ -272,7 +289,6 @@ def _check_fixed_label(path, target, errors):
               or actual[2] != selection.get("label")):
             errors.append(f"{path}.conclusion: 故障分类必须与标签选择策略及 fault_type_decision.label 一致")
         return
-    decision = matching.get("decision") or {}
     if "domain" not in decision:
         return
     model_class = decision.get("label")
@@ -350,7 +366,7 @@ def _check_stage_breakdown(path, bd, errors, warnings):
             if not isinstance(st, dict) or not st.get("name"):
                 errors.append(f"{path}.stages[{i}]: 缺少 name")
                 continue
-            _check_enum(f"{path}.stages[{i}].status", st.get("status"), STAGE_STATUS_ENUM, errors)
+            _check_enum(f"{path}.stages[{i}].status", st.get("status"), (*STAGE_STATUS_ENUM, "unassessed"), errors)
 
     bar = bd.get("share_bar")
     if bar:
@@ -662,6 +678,39 @@ def normalize_compat(data):
     return data
 
 
+def _check_experience_refs(refs, errors):
+    if not isinstance(refs, list):
+        errors.append("experience_refs: 须为引用数组")
+        return
+    seen = set()
+    for i, ref in enumerate(refs):
+        path = f"experience_refs[{i}]"
+        if not isinstance(ref, dict):
+            errors.append(f"{path}: 须为对象")
+            continue
+        for field in ("experience_id", "name", "source_path", "search_query_used", "used_in_stage",
+                      "content_quoted", "how_used_in_diagnosis", "confidence_reason"):
+            if not isinstance(ref.get(field), str) or not ref[field].strip():
+                errors.append(f"{path}.{field}: 须为非空字符串")
+        identifier = ref.get("experience_id")
+        if isinstance(identifier, str):
+            if identifier in seen:
+                errors.append(f"{path}.experience_id: 重复")
+            seen.add(identifier)
+        _check_enum(f"{path}.experience_type", ref.get("experience_type"), ("SKILL", "WIKI"), errors)
+        _check_enum(f"{path}.adoption_status", ref.get("adoption_status"),
+                    ("adopted_as_evidence", "adopted_as_suggestion", "considered_not_adopted"), errors)
+        words = ref.get("keywords_matched")
+        if not isinstance(words, list) or not words or not all(isinstance(w, str) and w.strip() for w in words):
+            errors.append(f"{path}.keywords_matched: 须为非空关键词数组")
+        if ref.get("confidence_on_reference") is None:
+            errors.append(f"{path}.confidence_on_reference: 必填")
+        if type(ref.get("conflict_with_curated_knowledge")) is not bool:
+            errors.append(f"{path}.conflict_with_curated_knowledge: 须为布尔值")
+        elif ref["conflict_with_curated_knowledge"] and not str(ref.get("conflict_detail") or "").strip():
+            errors.append(f"{path}.conflict_detail: 冲突时须说明取舍")
+
+
 def validate(data) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -670,6 +719,7 @@ def validate(data) -> tuple[list[str], list[str]]:
         raise Fatal("数据根节点必须是 JSON 对象", "检查 JSON 最外层是否为 { }")
 
     _check_confidences(data, "", errors)
+    _check_experience_refs(data.get("experience_refs", []), errors)
 
     for key in REQUIRED_TOP:
         if not isinstance(data.get(key), dict):
@@ -688,11 +738,20 @@ def validate(data) -> tuple[list[str], list[str]]:
                 warnings.append(f"basic_info.{field}: 为空")
 
     faults = data.get("faults")
+    multi = isinstance(faults, list) and len(faults) > 1
+    summary = data.get("incident_summary")
+    if multi or "incident_summary" in data:
+        if not isinstance(summary, dict):
+            errors.append("incident_summary: 必须是对象（多故障必填）")
+        elif multi or "one_line_conclusion" in summary:
+            if not _summary_text(summary.get("one_line_conclusion")):
+                errors.append("incident_summary.one_line_conclusion: 必须填写非空的事件摘要")
+
     if faults is None:
         if not isinstance(data.get("conclusion"), dict):
             errors.append("faults / conclusion: 二者必须至少提供一个（单故障可用扁平 conclusion）")
         else:
-            _check_fault_classification("conclusion", data["conclusion"], errors)
+            _check_conclusion("conclusion", data["conclusion"], errors)
             _check_fixed_label('report', data, errors)
             _check_evidence_traces("evidence_traces", data.get("evidence_traces"), errors, warnings)
         _check_latency("latency", data.get("latency"), errors)
@@ -770,7 +829,7 @@ def validate(data) -> tuple[list[str], list[str]]:
                 errors.append(f"{p}.title: 缺少故障名称")
             if not isinstance(f.get("conclusion"), dict):
                 errors.append(f"{p}.conclusion: 必填对象（一句话结论/故障域/影响面）")
-            _check_fault_classification(f"{p}.conclusion", f.get("conclusion"), errors)
+            _check_conclusion(f"{p}.conclusion", f.get("conclusion"), errors)
             _check_fixed_label(p, f, errors)
             _check_enum(f"{p}.role", f.get("role"), ROLE_ENUM, errors)
             _check_enum(f"{p}.status", f.get("status"), STATUS_ENUM, errors)
@@ -821,16 +880,13 @@ def validate(data) -> tuple[list[str], list[str]]:
                 warnings.append(f"{p}.error: 新报告建议填写错误码构成和时间分布；无证据时省略并说明")
         if primary_cnt != 1:
             warnings.append(f"faults[].role: primary 数量为 {primary_cnt}（多故障建议恰好 1 个）")
-        if len(faults) > 1:
-            if not isinstance(data.get("incident_summary"), dict):
-                errors.append("incident_summary: 多故障必填（事件诊断摘要）")
-            else:
-                pid = data["incident_summary"].get("primary_fault_id")
+        if multi:
+            if isinstance(summary, dict):
+                pid = summary.get("primary_fault_id")
                 if pid and pid not in seen:
                     warnings.append(f"incident_summary.primary_fault_id: {pid!r} 不在 faults[].id 中")
-                for field in ("one_line_conclusion", "fault_count"):
-                    if data["incident_summary"].get(field) in (None, ""):
-                        errors.append(f"incident_summary.{field}: 多故障必填")
+                if summary.get("fault_count") in (None, ""):
+                    errors.append("incident_summary.fault_count: 多故障必填")
             if not data.get("fault_relations"):
                 errors.append("fault_relations: 多故障必填（from/to/type/confidence/evidence）")
             else:
@@ -942,6 +998,12 @@ def faults_line(data) -> str:
 # 字段清单（--spec）
 # --------------------------------------------------------------------------- #
 SPEC = {
+    "observations": """{"faults":[{"id":"F01","role":"primary","title":"现场现象","status":"suspected","severity":"P2","category":"latency","stage_refs":[{"operation":"GET","bucket_key":"取自摘要","name":"阶段名","status":"warn"}],"evidence_traces":[]}]}
+stage_refs.status=ok|warn|bottleneck，按证据选。可选 error_operation=GET|SET 引用该操作完整错误分布；范围更窄时传内联 error。可用内联 latency 代替 stage_refs。
+证据 trace 取完整 ID、kind、why 和适用的 status_code/failure_mode_id。其他可选项为 confidence、affected_scope、type、classification_fallback。""",
+    "explanation": """顶层 incident_summary、faults[{id,conclusion,root_cause,propagation,solution,error?,latency?}]、fault_relations、action_plan、experience_refs，可补 basic_info 和 statistics 的缺失字段。
+每条故障必填 conclusion.one_line_conclusion，多故障另填 incident_summary.one_line_conclusion，均须为非空文本。
+按 labelled.json 的 ID 写各故障一次。已生成的分类、案例、证据、统计自动保留；error/latency 只需补 conclusion 等缺失字段。""",
     "top": """顶层变量（全部为 JSON 键）
 report{title,report_id,generated_at}
 basic_info{kb_id,kb_name,log_file,operation,trace_scope,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok}
@@ -950,6 +1012,7 @@ incident_summary{one_line_conclusion,fault_count,primary_fault_id,secondary_faul
 fault_relations[]{from,to,type,confidence,evidence}
 action_plan[]{priority,fault_ids,action,depends_on,expected_effect,verify}
 statistics{stage_breakdown|stage_breakdowns,heatmap_metric,dist_total,top_error_codes,top_failure_domains,top_pods,top_hosts,time_heatmap}
+experience_refs[]：经验引用，见 --spec experience_refs
 workflow{session_id,total_steps,api_calls,duration,steps[]}
 置信度：所有 confidence / confidence_on_reference 均为 0~1 JSON number（最多两位小数，如 0.9）；HTML 统一显示为百分比；禁止新产出 high/高/90/"90%"/"高90%"
 枚举：role=primary|secondary|independent; status=confirmed|suspected|excluded; severity=P1|P2|P3
@@ -962,7 +1025,8 @@ workflow{session_id,total_steps,api_calls,duration,steps[]}
 KVCache trace_scope{source_log_ids[],operation?,start_time?,end_time?}：按用户限定的范围取数，全知识库为 {}。
 trace_counts 由生成器在分类后从 /stats/report_trace_counts 附加。""",
     "conclusion": """one_line_conclusion,domain,component,type,fault_function,fault_function_loc,affected_scope_pct,affected_scope_desc,confidence,key_findings[]
-domain / component / type：新报告必填非空字符串，取自 references/log_label.json 同一条记录。草稿可填 null。生成器优先采用脚本选出的组件，按草稿、同组件历史案例、同组件字典兜底的顺序补全类型。""",
+one_line_conclusion 必须填写非空的故障结论。
+domain / component / type：新报告必填非空字符串，取自 references/log_label.json 同一条记录。草稿中 domain、component 留空，最终值仅由脚本确定。type 限于该组件的字典类型。脚本未定界时报告观测缺口。""",
     "latency": """metrics[]{label,value,sub,tone,source?},stages[]{name,p99,baseline,ratio,share,status,detail,features?},conclusion
 metrics 中平均时延/P99.99 卡片强制 source={endpoint:'/log_parse_result/metrics/latency',request{kb_id,log_id,operation,start_time,end_time,bucket_seconds:3600,sample_mode:avg|p9999},response_path:'result.metrics[0].total_latency',returned_points:1,observed_total_latency_ms:<接口原值>}；两次请求除 sample_mode 外相同且响应均为单桶；value 由渲染器按前端 tooltip 规则自动生成（ms/us/ns，固定 3 位）
 features：从已有 /stats/stages 响应提取的互斥归因桶快照，不等同于物理阶段；旧字段保留
@@ -990,26 +1054,37 @@ GET/SET 各一套；不关联时延阶段；旧报告可省略，扁平单故障
     "evidence_traces": "可选，0~5 条；trace_id(必填,逐字来自工具响应),kind(必填,latency|error),why(必填,含桶key或过滤条件),evidence_ms,client_ms,status_code,failure_mode_id,pod,host,timestamp；latency 类取 /stats/stages 归因桶 top_traces[]；缺省/[]/null 均不渲染",
     "propagation": "chain[]{label,detail,type,transition,branches[{label,nodes[]}]},impact_scope[]",
     "solution": "short_term[],long_term[],verification[]",
-    "knowledge": "rank,id,stars,match_logic,symptom,root_cause,solution,adoption_class,adoption_label,phenomenon_fit,log_fit,rc_consistency,env_diff,adaptation,applicability",
+    "knowledge": "knowledge_matches[]{rank,id,stars,match_logic,symptom,root_cause,solution,adoption_class,adoption_label,phenomenon_fit,log_fit,rc_consistency,env_diff,adaptation,applicability}",
+    "experience_refs": "experience_id,experience_type=SKILL|WIKI,name,source_path,keywords_matched[],search_query_used,used_in_stage,adoption_status,conflict_with_curated_knowledge,conflict_detail?,content_quoted,how_used_in_diagnosis,confidence_on_reference,confidence_reason；字段说明见 experience-skill/references/CITATION_TEMPLATE.md",
     "statistics": """stage_breakdowns[]{operation,total_p99_ms,share_bar[]{name,pct,cls},stages[]{name,p99,anomaly_rate,fail_share,status,fault,detail},conclusion}
 heatmap_metric=fault|latency, dist_total
 top_error_codes[]{code,name,pct,fault}, top_failure_domains[]{domain,pct,fault}
 top_pods[]{pod,host,pct,fault}, top_hosts[]{host,pct,fault}
 time_heatmap[]{time,level,pct,spike,lat_ms,fault}
 time_heatmap[].pct: 0~100 的有限百分比数值（不带 %），故障量/时延分别按故障数/P99 峰值归一化 ×100；峰值为 0 时填 0
+share_bar.cls=s-ok|s-warn|s-bottleneck，pct 为数字，各段合计建议 100，每套仅含同一操作。
+统计阶段缺少定界依据时 status=unassessed（待判定）。
 GET/SET 阶段清单（报告阶段名 ↔ 字段 ↔ 阈值）：references/REPORT_BLOCKS.md""",
     "workflow": "session_id,total_steps,api_calls,duration,steps[]{title,api_calls[],result}",
     "source_code": "component,failure_mode_id,call_chain[]{function,file,line,role,role_label,call_site,code[]{num,text,highlight,ellipsis},analysis},fix_suggestion",
-    "incident": "one_line_conclusion,fault_count,primary_fault_id,secondary_fault_count,independent_fault_count,overall_impact,confidence（0~1 JSON number，页面显示为百分比）",
+    "incident": "incident_summary{one_line_conclusion,fault_count,primary_fault_id,secondary_fault_count,independent_fault_count,overall_impact,confidence}（confidence 为 0~1 JSON number，页面显示为百分比）。one_line_conclusion 须为非空文本，多故障必填，单故障省略时复用故障结论。",
     "action_plan": "priority,fault_ids[],action,depends_on,expected_effect,verify",
 }
 
 
 def print_spec(which: str) -> int:
-    keys = list(SPEC) if which in ("all", "") else [which]
-    for k in keys:
+    keys = list(SPEC) if which in ("all", "") else which.split(",")
+    aliases = {"incident_summary": "incident", "knowledge_matches": "knowledge", "experience": "experience_refs",
+               "report": "top", "faults": "top", "fault_relations": "top",
+               "stage_breakdowns": "statistics", "share_bar": "statistics"}
+    for k in dict.fromkeys(aliases.get(key.strip(), key.strip()) for key in keys):
+        if k == "labels":
+            for domain, components in fault_taxonomy().items():
+                for component, types in components.items():
+                    print(f"{domain} → {component}: " + "、".join(sorted(types)))
+            continue
         if k not in SPEC:
-            print(f"未知板块 {k!r}；可用：{'|'.join(SPEC)}", file=sys.stderr)
+            print(f"未知板块 {k!r}；可用：{'|'.join([*SPEC, *aliases, 'labels'])}", file=sys.stderr)
             return 2
         print(f"### {k}")
         print(SPEC[k])
@@ -1206,6 +1281,7 @@ def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
     )
     env.filters["safe_report_html"] = lambda value: Markup(_safe_report_html(value))
     env.filters["confidence_pct"] = _format_confidence
+    env.filters["summary_text"] = _summary_text
     env.filters["time_hotspot_chart"] = _time_hotspot_chart
     try:
         return env.get_template(template_path.name).render({**data, "primary_fault": primary_fault(data)})
@@ -1214,6 +1290,50 @@ def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
             f"渲染失败: {type(exc).__name__}: {exc}",
             f"模板 {template_path}；数据 {data_path}",
         ) from exc
+
+
+class _RenderedSections(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.details = []
+        self.markers = Counter()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = (attrs.get("class") or "").split()
+        fault = self.details[-1] if self.details else None
+        if tag == "details":
+            if "fault-archive" in classes:
+                fault = attrs.get("id")
+            self.details.append(fault)
+        self.markers.update((fault, name) for name in classes)
+
+    def handle_endtag(self, tag):
+        if tag == "details" and self.details:
+            self.details.pop()
+
+
+def check_rendered_sections(data, html):
+    parsed = _RenderedSections()
+    parsed.feed(html)
+    expected = {(None, "experience-ref"): len(data.get("experience_refs", []))}
+    for fault in data.get("faults") or [data]:
+        anchor = "fault-" + (str(fault["id"]) if data.get("faults") else "F01")
+        expected[anchor, "fault-archive"] = 1
+        expected[anchor, "lat-name"] = len((fault.get("latency") or {}).get("stages") or [])
+        if fault.get("simplified"):
+            continue
+        expected[anchor, "chain-step-title"] = len((fault.get("root_cause") or {}).get("reasoning_chain") or [])
+        expected[anchor, "pnode-label"] = len((fault.get("propagation") or {}).get("chain") or [])
+        expected[anchor, "kb-match-id"] = len(fault.get("knowledge_matches") or [])
+        expected[anchor, "ev-trace-id"] = len(fault.get("evidence_traces") or [])
+        breakdowns = (fault.get("error") or {}).get("breakdowns") or []
+        expected[anchor, "error-profile"] = len(breakdowns)
+        expected[anchor, "error-dist"] = sum(1 for bd in breakdowns if bd["code_distribution"]["items"])
+    missing = [f"{anchor or 'workflow'}/{name}" for (anchor, name), count in expected.items()
+               if parsed.markers[anchor, name] < count]
+    if missing:
+        raise Fatal("HTML 自检发现缺少内容: " + "、".join(missing), "核对相应数据与模板字段")
 
 
 def output_path(args, data: dict) -> Path:
@@ -1453,10 +1573,12 @@ def main(argv=None) -> int:
                         help="知识库 ID（默认取 basic_info.kb_id），决定默认输出目录与文件名")
     parser.add_argument("--no-sidecar", action="store_true",
                         help="不写同名侧车 JSON（前端列表将缺少标题/故障数）")
+    parser.add_argument("--check-sections", action="store_true", help="写盘前按故障核对 HTML 实际渲染的区块")
     parser.add_argument("--validate-only", action="store_true",
                         help="只校验 JSON 是否满足渲染契约，不加载模板或生成任何文件")
+    parser.add_argument("--explanation", type=Path, help="按稳定故障 ID 将一次编写的解释合入分类结果，再校验或渲染")
     parser.add_argument("--spec", nargs="?", const="all", default=None, metavar="SECTION",
-                        help="打印紧凑字段清单（top|basic_info|statistics|... 或 all）后退出")
+                        help="打印紧凑字段清单（逗号分隔的板块名、labels 分类字典或 all）后退出")
     parser.add_argument("--template", default=str(DEFAULT_TEMPLATE), help="模板路径")
     parser.add_argument("--allow-incomplete", action="store_true",
                         help="数据校验不通过时仍然渲染（用于字段缺失但来自一线的真实数据）；"
@@ -1477,6 +1599,11 @@ def main(argv=None) -> int:
     data_path = Path(args.data)
     try:
         data = load_report_json(data_path)
+        if args.explanation:
+            try:
+                add_explanation(data, load_report_json(args.explanation))
+            except ValueError as exc:
+                raise Fatal(str(exc), "检查解释文件的故障 ID 和观测字段") from exc
         # 旧字段结构（primary/hypotheses、chain{step,component}、solution.steps、
         # knowledge_matches{title,summary}、stages{p50,p90,max}）→ 契约结构，
         # 转换后再校验与渲染，保证关键区块不因字段名不一致而留白。
@@ -1516,6 +1643,8 @@ def main(argv=None) -> int:
     template_path = Path(args.template)
     try:
         html = render_report_html(data, template_path, data_path)
+        if args.check_sections:
+            check_rendered_sections(data, html)
         out_path = output_path(args, data)
         sidecar_path = write_report_files(data, html, out_path, args.no_sidecar)
         companion_path = (
@@ -1530,6 +1659,8 @@ def main(argv=None) -> int:
     if companion_path is not None:
         count = sum(1 for _ in companion_path.iterdir())
         print(f"  观测旁车 {companion_path.name}/  ({count} 个文件)")
+    if args.check_sections:
+        print("  HTML 区块自检通过")
     print("  章节 " + str(len(section_names(data))) + ": " + " · ".join(section_names(data)))
     print("  故障 " + faults_line(data))
     print("  统计 " + stats_line(data))

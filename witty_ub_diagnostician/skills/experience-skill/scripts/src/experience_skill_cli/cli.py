@@ -231,9 +231,9 @@ def main() -> None:
     search_parser.add_argument("--query", required=True, help="搜索关键词")
     search_parser.add_argument(
         "--type",
-        required=True,
+        default="SKILL",
         choices=["SKILL", "WIKI"],
-        help="经验类型",
+        help="经验类型（默认 SKILL，检索知识文档使用 WIKI）",
     )
     search_parser.add_argument(
         "--fields",

@@ -32,6 +32,12 @@ def series(operation="GET", partial=False):
     return {"pages": pages}
 
 
+def empty_series(operation="GET"):
+    page = series(operation)["pages"][0]
+    page["response"]["result"] = {"total": 0, "err_codes": ["all"], "events": []}
+    return {"pages": [page]}
+
+
 def error_block(**kwargs):
     return build_error({"series": [series(**kwargs)]})
 
@@ -41,7 +47,9 @@ def report_data(error):
             "basic_info": {"kb_id": "synthetic-kb", "kb_name": "合成数据", "total_trace_cnt": 10},
             "statistics": {}, "workflow": {},
             "faults": [{"id": "F01", "title": "通断故障", "role": "primary", "status": "confirmed", "severity": "P2",
-                        "category": "error", "conclusion": {"first_level_label": None, "second_level_label": None}, "error": error}]}
+                        "category": "error", "error": error,
+                        "conclusion": {"first_level_label": None, "second_level_label": None,
+                                       "one_line_conclusion": "请求出现通断异常"}}]}
 
 
 class ErrorFeaturesTest(unittest.TestCase):
@@ -89,10 +97,7 @@ class ErrorFeaturesTest(unittest.TestCase):
             build_error({"series": [get, series()]})
 
     def test_empty_success_is_zero_but_does_not_prove_health(self):
-        s = series()
-        s["pages"] = s["pages"][:1]
-        s["pages"][0]["response"]["result"] = {"total": 0, "err_codes": ["all"], "events": []}
-        bd = build_error({"series": [s]})["breakdowns"][0]
+        bd = build_error({"series": [empty_series()]})["breakdowns"][0]
         self.assertTrue(bd["coverage"]["complete"])
         self.assertEqual(bd["code_distribution"]["items"], [])
         self.assertTrue(all(w["other_count"] == 0 for w in bd["timeline"]["windows"]))
@@ -118,23 +123,29 @@ class ErrorFeaturesTest(unittest.TestCase):
         self.assertEqual(validate_error(error), [])
 
     def test_render_empty_zero_and_simplified_fault(self):
-        s = series()
-        s["pages"] = s["pages"][:1]
-        s["pages"][0]["response"]["result"] = {"total": 0, "err_codes": ["all"], "events": []}
-        data = report_data(build_error({"series": [s]}))
+        data = report_data(build_error({"series": [empty_series()]}))
         with tempfile.TemporaryDirectory() as temp:
             source, output = Path(temp) / "data.json", Path(temp) / "report.html"
             for simplified in (False, True):
                 data["faults"][0]["simplified"] = simplified
                 source.write_text(json.dumps(data), encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
-                    self.assertEqual(render_report.main([str(source), str(output)]), 0)
+                    self.assertEqual(render_report.main([str(source), str(output), "--check-sections"]), 0)
                 html = output.read_text(encoding="utf-8")
                 if simplified:
                     self.assertNotIn('<h4 class="fa-sub">通断故障分布</h4>', html)
                 else:
                     self.assertIn("不能单独证明系统健康", html)
                     self.assertIn('>0</td>', html)
+
+    def test_section_check_requires_only_nonempty_distribution_tables(self):
+        data = report_data(build_error({"series": [series(), empty_series("SET")]}))
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        render_report.check_rendered_sections(data, html)
+        with self.assertRaisesRegex(render_report.Fatal, "error-dist"):
+            render_report.check_rendered_sections(data, html.replace('class="error-dist"', 'class=""'))
+        with self.assertRaisesRegex(render_report.Fatal, "error-profile"):
+            render_report.check_rendered_sections(data, html.replace('class="error-profile"', 'class=""', 1))
 
     def test_bad_upstream_or_incompatible_pages_rejected(self):
         mutations = [
@@ -196,7 +207,7 @@ class ErrorFeaturesTest(unittest.TestCase):
         error["conclusion"] = "<script>unsafe</script>"
         data = report_data(error)
         flat = {k: v for k, v in data.items() if k != "faults"}
-        flat.update(conclusion={"first_level_label":None,"second_level_label":None}, error=deepcopy(error))
+        flat.update(conclusion=data["faults"][0]["conclusion"], error=deepcopy(error))
         multi = deepcopy(data)
         multi["faults"].append({**deepcopy(data["faults"][0]), "id": "F02", "role": "independent", "error": error_block()})
         multi["incident_summary"] = {"one_line_conclusion": "两个合成故障", "fault_count": 2}

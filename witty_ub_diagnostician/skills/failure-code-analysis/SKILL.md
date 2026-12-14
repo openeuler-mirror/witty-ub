@@ -47,7 +47,7 @@ actor×错误族×阶段、传输/回退及生命周期只从已观测原文提�
 初始关键词检索本地经验，作为**先验假设**输入（不能替代现场证据）：
 
 ```bash
-cd witty_ub_diagnostician/.opencode/skills/experience-skill/scripts
+cd "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/scripts"
 # 关键词随用户问题替换（如 ERR_xxx、连接失败、状态码 -1002）
 uv run experience-skill search-experiences \
     --query "连接失败 ERR_UNAVAILABLE status_code" --type SKILL --top-k 5
@@ -178,7 +178,7 @@ Top N 高频错误码（空=全量），时间范围用阶段二的故障窗口�
 
 ### 5.3 根因综合输出
 
-按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)给出三级标签和排序后的可能原因。每条候选根因必须具备：
+按[对话中的定界结论](../diagnostic-report-generation/SKILL.md#对话中的定界结论)逐字引用脚本确定的故障域与组件，只在该定界下解释可能原因。脚本未定界时只说明已知观测和证据缺口。每条候选根因必须具备：
 1. **现场证据**（≥1 条来自 `POST /log_failure_event_result/list_trace_events` /
    `POST /log_failure_event_result/list_log_events` /
    `POST /log_failure_event_result/metrics/err_code` 的事实数据）
@@ -195,7 +195,7 @@ Top N 高频错误码（空=全量），时间范围用阶段二的故障窗口�
 再次检索经验库：
 
 ```bash
-cd witty_ub_diagnostician/.opencode/skills/experience-skill/scripts
+cd "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/scripts"
 uv run experience-skill search-experiences \
     --query "status_code -1002 K_RPC_UNAVAILABLE" --type SKILL --top-k 5
 ```
@@ -280,7 +280,7 @@ uv run experience-skill search-experiences \
 凡引用 `experience-skill`（SKILL/WIKI）的内容——根因假设、处理建议、
 错误码含义辅助判断、阈值参考——**每条**都必须按统一 JSON 模板逐条记录
 （含 `conflict_with_curated_knowledge` / `conflict_detail` 字段）；记录将被
-`diagnostic-report-generation` 采集写入报告 `chapter_0_experience_refs` 章节。
+`diagnostic-report-generation` 使用报告顶层 `experience_refs[]` 保存这些记录，在诊断工作追踪中展示。
 
 **完整 JSON 模板、字段说明与铁律见
 `experience-skill/references/CITATION_TEMPLATE.md`**。铁律要点：用了必记且

@@ -70,9 +70,8 @@ API 新候选若没有完整观测，按已知部分比较，不从标签或根�
   逐故障日志旁车的文件哈希和行号对应筛选后的日志，筛选条件保存在 `.mined.json` 的 `provenance.trace_filter`。
   分类器无法判定时，仅该故障采用 K4，原因写入其 `fault-<索引>.matches.json` 和 `label_matching.decision.fallback_reason`。
 
-报告采用 `log_label.json` 中同一条记录的 `domain`、`component` 和 `type`。生成器优先采用脚本
-选定的组件，并依次使用该组件下的 Agent 草稿类型、匹配案例类型和 Agent 按现场证据选取的字典兜底类型。
-脚本未选出字典中的组件时，按相同的来源顺序选择完整分类路径。
+报告采用 `log_label.json` 中同一条记录的 `domain`、`component` 和 `type`。故障域和组件由脚本唯一确定。生成器使用该组件，并依次使用该组件下的 Agent 草稿类型、匹配案例类型和 Agent 按现场证据选取的字典兜底类型。
+脚本未选出字典中的组件时，保留未定界状态并提示补采观测。
 HTML 卡片展示故障域、故障组件、影响范围及置信度，故障类型保存在报告 JSON 中。
 页头展示最终分类依据。
 分类器与同作用域的 K4 结果不一致时记录 `disagreement=true` 并在页头提示；
@@ -92,7 +91,7 @@ HTML 卡片展示故障域、故障组件、影响范围及置信度，故障类
 
 草稿给出脚本所选组件下的合法类型时优先采用草稿类型。使用案例标签时，生成器优先参考两个不同来源共享
 `failure_mode_id` 的类型共识，其次使用排序最高且有完整字典路径的匹配案例。
-采用草稿时，案例建议记录在 `label_matching.fault_type_decision.case_suggestion`。
+采用该故障的草稿分类且有匹配案例提供类型建议时，生成器将建议写入 `faults[i].label_matching.fault_type_decision.case_suggestion`。单故障报告取 `faults[0]`。旧版扁平报告没有 `faults` 数组，使用顶层 `label_matching.fault_type_decision.case_suggestion`。
 
 ## 观测导出和调用
 
