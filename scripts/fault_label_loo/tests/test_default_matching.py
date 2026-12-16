@@ -161,6 +161,12 @@ class DefaultPolicyTests(unittest.TestCase):
             self.assertEqual(method, 'two_target_retry_recovery')
             self.assertEqual([t['retry_delay_ms'] for t in proof['targets']], [5000, 5000])
             self.assertIsNone(engine.peer_activity.select_override(['Worker故障','OS故障','容器故障','硬件故障'], report))
+            fourth = ['Worker故障', 'OS故障', 'SDK故障', '硬件故障']
+            scores = dict(zip(fourth, [0.7, 0.102, 0.1, 0.098]))
+            self.assertEqual(engine.peer_activity.select_override(fourth, report, scores)[0],
+                             'retry_needs_template_vote')
+            scores['硬件故障'] = 0.07
+            self.assertIsNone(engine.peer_activity.select_override(fourth, report, scores))
             self.assertIsNone(engine.peer_activity.select_override(['OS故障','Worker故障','硬件故障'], report))
             proof['targets'][0]['returned_bytes'] = 0
             self.assertIsNone(engine.peer_activity.select_override(ranking, report))
@@ -222,7 +228,11 @@ class DefaultPolicyTests(unittest.TestCase):
         template = 'mined2:templates:remote_read'
         query = extraction.vector('all_context_v2', cosine_matching.observed_vector(q, s, r), c)
         retry = 'two_target_retry_recovery'
+        pending = 'retry_needs_template_vote'
         for branch, full_label, template_label, expected_method in (
+            (pending, 'OS故障', '硬件故障', 'two_target_retry_template_consensus'),
+            (pending, 'OS故障', 'OS故障', None),
+            (pending, '硬件故障', None, None),
             (retry, 'OS故障', 'OS故障', 'two_target_retry_os_consensus'),
             (retry, 'OS故障', '硬件故障', retry),
             (retry, 'OS故障', None, retry),
@@ -242,15 +252,66 @@ class DefaultPolicyTests(unittest.TestCase):
                                            excluded_sources=['same-source'], query_identities=['query'], knowledge_cases=[])
                 decision = matched['decision']
                 self.assertEqual(matched['retrieval_decision']['label'], full_label)
+                if expected_method is None:
+                    self.assertEqual(decision['label'], 'Worker故障')
+                    self.assertNotIn('override_method', decision)
+                    self.assertEqual(decision['template_k4']['label'], template_label)
+                    continue
                 self.assertEqual(decision['classifier_label'], 'Worker故障')
                 self.assertEqual(decision['peer_activity']['support'], branch)
                 self.assertEqual(decision['override_method'], expected_method)
                 self.assertEqual(decision['label'], 'OS故障' if expected_method == 'two_target_retry_os_consensus' else '硬件故障')
-                if branch == retry and full_label == 'OS故障':
+                if branch == pending or (branch == retry and full_label == 'OS故障'):
                     self.assertEqual(decision['template_k4']['label'], template_label)
                     self.assertEqual(decision['template_k4']['supporting_case_ids'], ['template'] if template_label else [])
                 else:
                     self.assertNotIn('template_k4', decision)
+
+    def test_hardware_review_requires_log_pair_and_confirming_template_margin(self):
+        hw, container, os_label = '硬件故障', '容器故障', 'OS故障'
+        def row(key, label, score, source=None):
+            return dict(case_id=key, source_id=source or key, first_level_label=label, score_norm=score)
+        def review(rule, full, templates, **extra):
+            decision = dict(method='all_context_classifier', label=hw, scores={hw: .9, container: .1}, **extra)
+            with patch.object(cosine_matching, 'rank', return_value=(templates, {})) as rank:
+                engine._review_hardware(decision, {rule:[{}]}, cosine_matching.decide(full), full,
+                                        {}, {}, [], {'excluded'}, ['identity'])
+                if rank.called:
+                    self.assertEqual(rank.call_args.args[-2:], ({'excluded'}, ['identity']))
+                    self.assertEqual(rank.call_args.kwargs['key_prefixes'], ('mined2:templates:',))
+            return decision['label']
+
+        create, replica = 'create_then_set_timeout', 'remote_replica_recovery'
+        full = [row('h', hw, .90), row('c', container, .85)]
+        templates = [row('c', container, .90), row('h', hw, .81), row('b', container, .7)]
+        self.assertEqual(review(create, full, templates), container)
+        self.assertEqual(review('unrelated', full, templates), hw)
+        self.assertEqual(review(create, full, []), hw)
+        self.assertEqual(review(create, full, templates[:2] + [row('b', container, .7, 'c')]), hw)
+        self.assertEqual(review(create, full, [row('other', container, .9)] + templates[1:]), hw)
+        self.assertEqual(review(create, full, templates, transport_evidence={'rule':'ub_completion'}), hw)
+        strong = [row('os', os_label, .5), row('h', hw, .4)]
+        close = [row('os', os_label, .41), row('h', hw, .4)]
+        self.assertEqual(review(replica, strong, strong), os_label)
+        self.assertEqual(review(replica, close, strong), hw)
+        self.assertEqual(review(replica, strong, close), hw)
+        self.assertEqual(review(replica, strong, strong, override_method='two_target_retry_recovery'), hw)
+
+    def test_transport_vote_excludes_related_sources_and_invalid_types(self):
+        down, blip = 'ub端口故障-down', 'ub端口故障-闪断'
+        cases = [dict(id=k, source_id=source, label='硬件故障', status='confirmed', second_level_label=t)
+                 for k, source, t in [('a','1',blip), ('b','2',down), ('c','2',down), ('d','3',down)]]
+        matched = dict(decision=dict(label='硬件故障', transport_evidence=dict(rule='ub_bidirectional_wait')),
+                       knowledge_candidates=[dict(case_id=c['id'], score_norm=1.) for c in cases],
+                       candidates=[])
+        def suggest():
+            return engine.suggest_second_level([], matched, cases, [down, blip], ['self'])
+        self.assertEqual(suggest()['supporting_case_ids'], ['b', 'd'])
+        for changes in [{'status':'pending'}, {'identity':['self']}, {'second_level_label':'unknown'}]:
+            with self.subTest(changes=changes), patch.dict(cases[-1], changes):
+                self.assertIsNone(suggest()['label'])
+        matched['excluded_source_ids'] = ['3']
+        self.assertIsNone(suggest()['label'])
 
     def test_generated_report_uses_final_label_for_live_knowledge_cases(self):
         q, s, r, c, model, bank = fixtures()

@@ -82,7 +82,7 @@ python3 "$scripts/generate_report.py" "$work/draft.json" "$work/labelled.json" -
 
 1. **误操作优先**。故障 `evidence_traces[].status_code` 或 `error.code_distribution.items[].code` 命中 `1/3/9/12/17/28/2000/2001/2004/2006/3000/3001/3002/3004/3006/3007/3009` 时，定为 `用户 → 业务故障 → 误操作故障-KVCache使用问题`，仅召回该类历史案例。
 2. **域与组件由脚本确定**。单故障用报告级预测；多故障保留总体预测，再用每条故障的结构化观测与引用的 trace 日志分类，仅该故障无法分类时退化为余弦 K4。域取所选组件所属域，分类字段不进入查询特征。[默认分类策略](../case-matching/references/DEFAULT_LABEL_POLICY.md)
-3. **同组件内选类型**。依次采用有效的草稿类型、匹配的已确认案例类型（优先共享 `failure_mode_id` 的独立来源共识，再取排序最高且标签完整合法的同组件案例）。脚本已选组件但提示缺类型时，才在观测文件（完整草稿模式为原稿）对应故障的 `classification_fallback` 补字典内的 `type` 与现场依据 `reason`，交生成器校验。未选出可映射组件时保留未定界，取得新现场观测后再运行。禁止为改变定界而重跑或并列其他域与组件。
+3. **同组件内选类型**。优先采用有效的草稿类型。缺失时按代表 Trace 的 URMA 发送错误、传输证据匹配的同组件案例、概念相似度、共享 `failure_mode_id` 的独立来源共识、排序最高且标签合法的同组件案例依次选择。具体条件见 [默认标签策略](../case-matching/references/DEFAULT_LABEL_POLICY.md)。脚本已选组件但提示缺类型时，才在观测文件（完整草稿模式为原稿）对应故障的 `classification_fallback` 补字典内的 `type` 与现场依据 `reason`，交生成器校验。未选出可映射组件时保留未定界，取得新现场观测后再运行。禁止为改变定界而重跑或并列其他域与组件。
 4. **解释定界**。最终三级标签须为字典同一条记录的非空字符串。顶层和逐故障 `label_matching` 留存策略、模型 ID、观测哈希与退化原因，逐故障 `fault_type_decision` 记录类型来源。读取分类命令输出的各故障标签，按 ID 在 `explanation.json` 一次写入摘要、根因、传播、证据缺口与建议；引用案例时按需读取对应故障的 knowledge_matches。渲染器将解释与 labelled.json 合并。报告正文、摘要与对话逐字沿用脚本定界。
 
 ## 报告契约与交付

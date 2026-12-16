@@ -203,7 +203,7 @@ def _matching_record(matched,scope,stem,hashes,raw):
             'log_files':raw.get('provenance',{}).get('files',[])}
 
 
-def _historical_classification(target, matched, cases, query_identities, component):
+def _suggest_classification(target, matched, cases, query_identities, component):
     modes = baseline_matching.extract_report({'faults': [target]})['failure_mode_ids']
     suggestion = default_matching.suggest_second_level(
         modes, matched, cases, fault_types_for_case_label(component), query_identities,
@@ -211,7 +211,7 @@ def _historical_classification(target, matched, cases, query_identities, compone
     )
     if suggestion['label']:
         return (classification_from_case_labels(component, suggestion['label']),
-                {**suggestion, 'method': 'case_feature_consensus'})
+                {'method': 'case_feature_consensus', **suggestion})
 
     confirmed = {case['id']: case for case in cases or [] if case.get('status') == 'confirmed'}
     excluded_sources = set(matched.get('excluded_source_ids', ()))
@@ -247,14 +247,15 @@ def _apply_label(target, matched, cases, query_identities):
             migrate_classification(conclusion)
         draft_path = classification_from_case_labels(component, conclusion.get('type'))
         draft = draft_path if draft_path[2] else None
-        historical, selection = _historical_classification(target, matched, cases, query_identities, component)
-        classification = draft or historical
+        suggested, selection = _suggest_classification(target, matched, cases, query_identities, component)
+        classification = draft or suggested
         if draft:
-            case_suggestion = {**selection, 'label': historical[2]} if historical else None
+            case_suggestion = {**selection, 'label': suggested[2]} if suggested else None
             selection = {'method': 'draft'}
             if case_suggestion:
-                selection['case_suggestion'] = case_suggestion
-        elif not historical and fallback is not None:
+                key = 'trace_suggestion' if case_suggestion['method'] == 'trace_evidence' else 'case_suggestion'
+                selection[key] = case_suggestion
+        elif not suggested and fallback is not None:
             field = f"{target.get('id') or 'conclusion'}.classification_fallback"
             if not isinstance(fallback, dict):
                 raise ValueError(f'{field}：必须提供 type')
