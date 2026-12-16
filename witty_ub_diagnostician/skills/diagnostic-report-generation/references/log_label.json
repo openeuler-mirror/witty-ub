@@ -111,6 +111,11 @@
   },
   {
     "domain": "软件",
+    "component": "URMA故障",
+    "type": "URMA故障-远端内存读写失败"
+  },
+  {
+    "domain": "软件",
     "component": "UDMA故障",
     "type": "UDMA故障-驱动接口异常"
   },
