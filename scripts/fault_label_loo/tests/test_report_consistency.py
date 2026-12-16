@@ -165,6 +165,20 @@ class ReportCaseVoteTests(unittest.TestCase):
         self.assertTrue(any('脚本定界结果' in e for e in render_report.validate(result)[0]))
 
 
+    def test_post_api_evidence_without_historical_examples_respects_valid_draft(self):
+        matched = dict(decision=dict(label='URMA故障', method='all_context_classifier',
+                                     override_method='urma_post_api'), candidates=[])
+        api = 'URMA故障-数据通信API返回值异常'
+        for draft in [None, 'URMA故障-建链异常']:
+            fault = worker_report()['faults'][0]
+            fault['label_matching'] = {}
+            fault['conclusion']['type'] = draft
+            generate_report._apply_label(fault, matched, [], [])
+            selection = fault['label_matching']['fault_type_decision']
+            self.assertEqual(selection['method'], 'draft' if draft else 'trace_evidence')
+            self.assertEqual(selection['label'], draft or api)
+            self.assertEqual(fault['conclusion']['type'], draft or api)
+
     def test_valid_draft_keeps_its_subtype_and_records_case_suggestion(self):
         data = worker_report()
         data['faults'][0]['conclusion']['type'] = WORKER_HANG

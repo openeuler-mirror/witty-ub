@@ -3,6 +3,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from datetime import datetime
 import gzip
+import math
 from pathlib import Path
 import re
 
@@ -53,14 +54,13 @@ def _valid_retry_target(target):
             and type(size) is int and size > 0)
 
 
-def select_override(ranked, evidence):
+def select_override(ranked, evidence, scores=None):
     if ranked[:1] != ['Worker故障'] or not isinstance(evidence, dict):
         return None
     if ranked[1:2] == ['硬件故障'] and valid_witness(evidence):
         return 'peer_activity_5s', {k: v for k, v in evidence.items() if k != 'retry_pair'}
     pair = evidence.get('retry_pair')
-    if ('硬件故障' not in ranked[1:3] or not isinstance(pair, dict)
-            or pair.get('support') != 'two_target_retry_recovery'):
+    if not isinstance(pair, dict) or pair.get('support') != 'two_target_retry_recovery':
         return None
     targets = pair.get('targets')
     if not isinstance(targets, list) or len(targets) != 2 or not all(map(_valid_retry_target, targets)):
@@ -72,7 +72,12 @@ def select_override(ranked, evidence):
             and a['trace_id'] != b['trace_id'] and isinstance(cluster, str) and cluster.strip() not in ('', '-')
             and isinstance(pid, str) and pid.isdecimal()
             and type(gap) in (int, float) and 0 <= gap <= WINDOW_SECONDS * 1000):
-        return 'two_target_retry_recovery', pair
+        if '硬件故障' in ranked[1:3]:
+            return 'two_target_retry_recovery', pair
+        # Near the top-three boundary require an independent template vote.
+        if (ranked[3:4] == ['硬件故障'] and scores and scores.get('硬件故障', 0) > 0
+                and math.isclose(scores['硬件故障'], scores[ranked[2]], rel_tol=0.05)):
+            return 'retry_needs_template_vote', pair
     return None
 
 

@@ -36,7 +36,28 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
 
 加权模型首选 Worker、硬件排第二或第三时，还检查两个不同目标的重试记录。同一集群、源 IP 和 PID 的 Worker 在 5 秒内用不同 trace 发起两次对端重连。每个目标的 access 日志都须在对应 trace、同一对象列表的 `DS_POSIX_REMOTE_MGET` 上先记录 `1006`，随后 5 秒内返回 `0` 且字节数大于零。源端配对与各目标的重试耗时分别按本机时间计算。满足条件时记录 `override_method=two_target_retry_recovery`，并存下两个目标、trace、对象与返回字节数。原先的对端活动规则同时命中时，优先沿用其决策记录。
 
-仅当上述双目标重试分支生效且全特征 K4 首选 OS 时，用同一候选库、同一故障范围和同源排除条件，只以日志模板特征（`mined2:templates:`）重新计算余弦相似度并执行相同的 K4 投票。两次均选 OS 时，最终组件改为 `OS故障`，记录 `override_method=two_target_retry_os_consensus`。模板投票选其他组件或缺少可比模板时，仍判硬件。`retrieval_decision` 记录全特征投票，`decision.template_k4` 记录实际执行的模板投票及其支持案例。
+上述双目标重试分支生效且全特征 K4 首选 OS 时，用同一候选库、同一故障范围和同源排除条件，只以日志模板特征（`mined2:templates:`）重新计算余弦相似度并执行相同的 K4 投票。两次均选 OS 时，最终组件改为 `OS故障`，记录 `override_method=two_target_retry_os_consensus`。模板投票选其他组件或缺少可比模板时，仍判硬件。`retrieval_decision` 记录全特征投票，`decision.template_k4` 记录实际执行的模板投票及其支持案例。
+
+硬件排第四且得分为正、与第三名的相对差距不超过 5% 时，同样要求满足全部双目标重试条件，另须日志模板 K4 首选硬件，才记录 `two_target_retry_template_consensus`。模板证据不足或投票不符时保留原判，继续后续软件证据检查。
+
+### 代表 Trace 的传输证据
+
+以下规则用于采用特征族权重的模型。以同一故障引用的原始日志为依据，跨 Trace 关联要求同一集群。组件改判的文件和行号保存在 `decision.software_selection.steps`，传输类型匹配的依据保存在 `decision.transport_evidence`。
+
+- 同一客户端在 10 秒内向不同目标 SET，两个独立 Trace 均以 1004 失败，且 `urma_post_jetty_send_wr` 返回相同非零值时，若无 Jetty 导入失败，支持 URMA 故障。无合法草稿类型时，按 `trace_evidence` 选择数据通信 API 返回值异常。
+- 若目标 Worker 的同文件、同线程、同 Trace 在初始化目标索引失败后 1 秒内导入 Jetty 失败，且 5 秒内另一 Trace 向该目标 SET 时出现上述发送错误，支持 UDMA 故障。按事件时间处理日志乱序。原有发送通道大规模释放规则仍优先。
+- 组件已判硬件时，客户端和 Worker 的同一请求均有一致的非零 CQE 错误，或同一客户端在 10 秒内从不同 Worker GET 收到相同发送错误，优先参考 UB 端口案例。同一 Worker 在 10 秒内同时出现 GET 和 SET 的 URMA 等待超时，还须两个独立历史来源支持同一类型。
+- 同集群有对端活动证据 `hard_rpc`，且不同 Trace 在 60 秒内分别记录 brpc 112 和超时 110 或 1008 时，优先参考网卡案例。两种传输证据冲突时沿用原类型选择流程。
+- `transport_case_match` 只在同组件前三个有效的独立已确认来源中检索，排除同源和被排除来源。保留合法草稿类型。候选不足时继续原有类型选择流程。传输错误提供类型推断线索，具体硬件根因仍需设备侧证据验证。
+
+### 硬件首选结果的复核
+
+仅复核加权模型直接选出的硬件组件。已有组件改判或传输类型证据时跳过。使用同样的候选库、故障范围和同源排除条件，对日志模板再做一次 K4 检索。模板第一名须领先第二名超过 0.05，两个候选得分均须为正。证据与候选分别记录在 `software_selection.steps`、`template_k4` 中。
+
+- `create_then_set_timeout` 要求代表 Trace 中的客户端失败均落在同一条客户端到 Worker 的路径上。Worker 的 CREATE 成功与客户端 SET 的 URMA 等待超时须在同一集群、同一 Trace 中匹配目标地址、对象和正字节数。模型与全特征检索均首选硬件、次选容器，模板检索首选全特征第二名的同一容器案例，且模板前三名中至少两个不同来源支持容器时，改判容器。
+- `remote_replica_recovery` 要求同集群同一 Worker 在 60 秒内，对两个不同 Trace 的不同对象返回远端 GET 未命中。每个对象都须在另一 Worker 读到，客户端最终收到相同的正字节数。全特征检索和模板检索均以超过 0.05 的优势首选同一个 OS 案例时，改判 OS。
+
+两种现象都可见于硬件故障。检索结果属于组件推断依据，容器重启对象及内存压力仍需容器事件和主机监控验证。
 
 保持 v6 同版单位规则：显式 ns/us/ms/s 等单位会转换，裸字段仅推断 us/ms 后缀；
 其他未识别单位的裸值保留为 `value`，不假定为微秒。扩展单位规则须升级提取器并重建部署资源。
