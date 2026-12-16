@@ -244,6 +244,8 @@ def scan(log_dir, trace_groups):
     urma_reconnect = []
     link_drop = []
     send_lane = []
+    send_wr_fail = []
+    urma_write = []
     if log_dir is None:
         return [{} for _ in trace_groups]
     root = Path(log_dir)
@@ -266,6 +268,10 @@ def scan(log_dir, trace_groups):
                     link_drop.append(ref)
                 if 'urma_send_lane_force_release' in lower and len(send_lane) < 60:
                     send_lane.append(ref)
+                if 'post_jetty_send_wr fail' in lower and len(send_wr_fail) < 60:
+                    send_wr_fail.append(ref)
+                if 'urma_write' in lower and len(urma_write) < 60:
+                    urma_write.append(ref)
                 if any(v in ('', '-') for v in (trace, cluster, host)):
                     continue
                 failed = level in ('E', 'W')
@@ -326,6 +332,10 @@ def scan(log_dir, trace_groups):
             facts['link_drop'] = link_drop
         if send_lane:
             facts['send_lane_burst'] = send_lane
+        if send_wr_fail:
+            facts['send_wr_fail'] = send_wr_fail
+        if urma_write:
+            facts['urma_write'] = urma_write
         results.append(facts)
     return results
 
@@ -364,6 +374,14 @@ def apply(decision, facts):
         label = record('urma_post_api', 'URMA故障')
     if len(facts.get('send_lane_burst') or ()) >= 50:
         label = record('send_lane_burst', 'UDMA故障')
+    # A post-jetty send failure accompanied by URMA_WRITE traces and no jetty
+    # import marks a data-channel API fault. The hardware cases that share the
+    # same send-failure line also emit SEND_LANE_FORCE_RELEASE (lane teardown),
+    # so require its complete absence to avoid overriding them.
+    if (facts.get('send_wr_fail') and facts.get('urma_write')
+            and not facts.get('jetty_import') and not facts.get('send_lane_burst')
+            and not facts.get('urma_post_api')):
+        label = record('send_wr_fail', 'URMA故障')
     if label == '硬件故障':
         ub = next((rule for rule in ('ub_completion', 'ub_receive', 'ub_bidirectional_wait') if facts.get(rule)), None)
         peer = decision.get('peer_activity') or {}
