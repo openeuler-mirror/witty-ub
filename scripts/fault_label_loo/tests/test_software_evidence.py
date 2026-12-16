@@ -74,3 +74,26 @@ class SoftwareEvidenceTests(unittest.TestCase):
         self.assertEqual(self.decision(split)['label'], 'URMA故障')
         self.assertEqual(self.decision(mismatch)['label'], 'URMA故障')
         self.assertNotIn('software_selection', self.decision(mixed, 'URMA故障'))
+
+    def test_reconnect_signature_selects_urma_when_worker_labelled(self):
+        keep = 'Urma needs to reconnet. No existing connection requires creation.'
+        self.write('kvcache.INFO.log', [('0%d' % (i % 10), 'unrelated', 'h', keep) for i in range(6)])
+        a, = software.scan(self.root, [{'Z'}])
+        self.assertEqual(self.decision(a)['label'], 'URMA故障')
+        self.assertEqual(self.decision(a)['override_method'], 'urma_reconnect')
+
+    def test_reconnect_rule_abstains_when_existing_link_dropped(self):
+        keep = 'No existing connection requires creation.'
+        drop = 'Urma connect has disconnected and needs to be reconnected!'
+        self.write('kvcache.INFO.log',
+                   [('0%d' % (i % 10), 'unrelated', 'h', keep) for i in range(6)]
+                   + [('09', 'unrelated', 'h', drop)])
+        b, = software.scan(self.root, [{'Z'}])
+        self.assertNotEqual(self.decision(b)['label'], 'URMA故障')
+
+    def test_send_lane_burst_selects_udma(self):
+        msg = '[URMA_SEND_LANE_FORCE_RELEASE] send lane forced release'
+        self.write('kvcache.INFO.log', [('0%d' % (i % 10), 'unrelated', 'h', msg) for i in range(50)])
+        a, = software.scan(self.root, [{'Z'}])
+        self.assertEqual(self.decision(a)['label'], 'UDMA故障')
+        self.assertEqual(self.decision(a)['override_method'], 'send_lane_burst')
