@@ -121,11 +121,19 @@ def _fault_witnesses(groups, traces, peers, fallback):
 
 
 def scan(log_dir, trace_groups):
-    """Scan original streams once. Only TCP fallback is a capture-wide observation."""
+    """Scan original streams once. TCP fallback and the URMA/UDMA signatures are
+    capture-wide observations; they describe cluster-level symptoms rather than a
+    single failed trace."""
     scope = set().union(*trace_groups)
     peers = defaultdict(list)
     groups = defaultdict(lambda: defaultdict(dict))
     fallback = None
+    # Capture-wide URMA signatures: a connect that keeps re-establishing without an
+    # existing link to drop indicates an URMA link-establishment fault, whereas a
+    # dropped existing link points at an upstream hardware cause.
+    urma_reconnect = []
+    link_drop = []
+    send_lane = []
     if log_dir is None:
         return [{} for _ in trace_groups]
     root = Path(log_dir)
@@ -141,6 +149,12 @@ def scan(log_dir, trace_groups):
                 lower = msg.lower()
                 if not fallback and 'fallback to tcp' in lower and 'code: [ok]' in lower:
                     fallback = ref
+                if 'no existing connection requires creation' in lower and len(urma_reconnect) < 60:
+                    urma_reconnect.append(ref)
+                if 'disconnected and needs to be reconnected' in lower and len(link_drop) < 60:
+                    link_drop.append(ref)
+                if 'urma_send_lane_force_release' in lower and len(send_lane) < 60:
+                    send_lane.append(ref)
                 if any(v in ('', '-') for v in (trace, cluster, host)):
                     continue
                 failed = level in ('E', 'W')
@@ -177,7 +191,17 @@ def scan(log_dir, trace_groups):
     for rows in peers.values():
         rows.sort(key=lambda r: r[0])
         ordered.append(([t for t, _ in rows], [ref for _, ref in rows]))
-    return [_fault_witnesses(groups, traces, ordered, fallback) for traces in trace_groups]
+    results = []
+    for traces in trace_groups:
+        facts = _fault_witnesses(groups, traces, ordered, fallback)
+        if urma_reconnect:
+            facts['urma_reconnect'] = urma_reconnect
+        if link_drop:
+            facts['link_drop'] = link_drop
+        if send_lane:
+            facts['send_lane_burst'] = send_lane
+        results.append(facts)
+    return results
 
 
 def apply(decision, facts):
@@ -202,6 +226,15 @@ def apply(decision, facts):
             label = record('tcp_fallback_ok', '容器故障')
             if facts.get('replica_get_recovery'):
                 label = record('replica_get_recovery', 'Worker故障')
+    # Deterministic capture-wide signature refinements, applied last so they win
+    # over the symptom-level rules above. Both are gated on signatures that do not
+    # co-occur with the hardware cases in the reference sets.
+    base = decision.get('classifier_label') or before
+    if (base == 'Worker故障' and len(facts.get('urma_reconnect') or ()) >= 5
+            and not facts.get('link_drop')):
+        label = record('urma_reconnect', 'URMA故障')
+    if len(facts.get('send_lane_burst') or ()) >= 50:
+        label = record('send_lane_burst', 'UDMA故障')
     if steps:
         decision['software_selection'] = dict(previous_label=before, previous_method=decision.get('override_method') or decision['method'],
                                               steps=steps)
