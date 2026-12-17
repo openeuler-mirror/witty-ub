@@ -46,6 +46,33 @@ def fixtures():
 
 
 class DefaultPolicyTests(unittest.TestCase):
+    def test_parallel_observations_match_serial_including_provenance(self):
+        data = report_data()
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            row = '2026-11-18T00:00:00 | I | access_recorder.cpp:12 | host | 1:2 | trace | cluster | totalUs=1000\n'
+            (logs / 'ds_client.log').write_text(row)
+            with gzip.open(logs / 'worker.log.gz', 'wt') as stream:
+                stream.write(row.replace('| I |', '| E |').replace('totalUs=1000', 'timeout=20ms'))
+            expected = engine.observe(data, logs)
+            with patch.object(extraction, 'scan', side_effect=AssertionError('unexpected serial scan')):
+                self.assertEqual(engine.observe(data, logs, parallel=True), expected)
+            with patch.object(engine, 'ProcessPoolExecutor', side_effect=PermissionError):
+                self.assertEqual(engine.observe(data, logs, parallel=True), expected)
+
+    def test_parallel_observations_reject_different_log_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            path = logs / 'worker.log'
+            path.write_text('original\n')
+            original = extraction.v1.scan(logs)
+            path.write_text('updated\n')
+            with patch.object(engine, 'ProcessPoolExecutor') as pool:
+                worker = pool.return_value.__enter__.return_value
+                worker.submit.return_value.result.return_value = original
+                with self.assertRaisesRegex(ValueError, 'Log files changed'):
+                    engine.observe(report_data(), logs, parallel=True)
+
     def test_peer_success_requires_target_cluster_distinct_trace_and_time_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -134,6 +161,12 @@ class DefaultPolicyTests(unittest.TestCase):
             self.assertEqual(method, 'two_target_retry_recovery')
             self.assertEqual([t['retry_delay_ms'] for t in proof['targets']], [5000, 5000])
             self.assertIsNone(engine.peer_activity.select_override(['Worker故障','OS故障','容器故障','硬件故障'], report))
+            fourth = ['Worker故障', 'OS故障', 'SDK故障', '硬件故障']
+            scores = dict(zip(fourth, [0.7, 0.102, 0.1, 0.098]))
+            self.assertEqual(engine.peer_activity.select_override(fourth, report, scores)[0],
+                             'retry_needs_template_vote')
+            scores['硬件故障'] = 0.07
+            self.assertIsNone(engine.peer_activity.select_override(fourth, report, scores))
             self.assertIsNone(engine.peer_activity.select_override(['OS故障','Worker故障','硬件故障'], report))
             proof['targets'][0]['returned_bytes'] = 0
             self.assertIsNone(engine.peer_activity.select_override(ranking, report))
@@ -162,7 +195,7 @@ class DefaultPolicyTests(unittest.TestCase):
         model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
         model['coefficients'][model['classes'].index('容器故障')] = [3.]
         self.assertEqual(decision()['label'], 'Worker故障')
-        q['status_codes'] = ['3']
+        q['status_codes'] = ['9']
         self.assertEqual(decision()['method'], 'misoperation_rule')
 
     def test_software_evidence_refines_only_weighted_classifier_decisions(self):
@@ -183,7 +216,7 @@ class DefaultPolicyTests(unittest.TestCase):
         self.assertEqual((decision['classifier_label'], decision['label']), ('Worker故障', 'URMA故障'))
         self.assertEqual(decision['software_selection']['steps'][0]['rows'][0]['line'], 1)
         self.assertNotIn('software_selection', match(allow_classifier=False))
-        q['status_codes'] = ['3']
+        q['status_codes'] = ['9']
         self.assertEqual(match()['method'], 'misoperation_rule')
 
     def test_two_target_retry_os_review_requires_both_votes_in_the_same_scope(self):
@@ -195,7 +228,11 @@ class DefaultPolicyTests(unittest.TestCase):
         template = 'mined2:templates:remote_read'
         query = extraction.vector('all_context_v2', cosine_matching.observed_vector(q, s, r), c)
         retry = 'two_target_retry_recovery'
+        pending = 'retry_needs_template_vote'
         for branch, full_label, template_label, expected_method in (
+            (pending, 'OS故障', '硬件故障', 'two_target_retry_template_consensus'),
+            (pending, 'OS故障', 'OS故障', None),
+            (pending, '硬件故障', None, None),
             (retry, 'OS故障', 'OS故障', 'two_target_retry_os_consensus'),
             (retry, 'OS故障', '硬件故障', retry),
             (retry, 'OS故障', None, retry),
@@ -215,15 +252,66 @@ class DefaultPolicyTests(unittest.TestCase):
                                            excluded_sources=['same-source'], query_identities=['query'], knowledge_cases=[])
                 decision = matched['decision']
                 self.assertEqual(matched['retrieval_decision']['label'], full_label)
+                if expected_method is None:
+                    self.assertEqual(decision['label'], 'Worker故障')
+                    self.assertNotIn('override_method', decision)
+                    self.assertEqual(decision['template_k4']['label'], template_label)
+                    continue
                 self.assertEqual(decision['classifier_label'], 'Worker故障')
                 self.assertEqual(decision['peer_activity']['support'], branch)
                 self.assertEqual(decision['override_method'], expected_method)
                 self.assertEqual(decision['label'], 'OS故障' if expected_method == 'two_target_retry_os_consensus' else '硬件故障')
-                if branch == retry and full_label == 'OS故障':
+                if branch == pending or (branch == retry and full_label == 'OS故障'):
                     self.assertEqual(decision['template_k4']['label'], template_label)
                     self.assertEqual(decision['template_k4']['supporting_case_ids'], ['template'] if template_label else [])
                 else:
                     self.assertNotIn('template_k4', decision)
+
+    def test_hardware_review_requires_log_pair_and_confirming_template_margin(self):
+        hw, container, os_label = '硬件故障', '容器故障', 'OS故障'
+        def row(key, label, score, source=None):
+            return dict(case_id=key, source_id=source or key, first_level_label=label, score_norm=score)
+        def review(rule, full, templates, **extra):
+            decision = dict(method='all_context_classifier', label=hw, scores={hw: .9, container: .1}, **extra)
+            with patch.object(cosine_matching, 'rank', return_value=(templates, {})) as rank:
+                engine._review_hardware(decision, {rule:[{}]}, cosine_matching.decide(full), full,
+                                        {}, {}, [], {'excluded'}, ['identity'])
+                if rank.called:
+                    self.assertEqual(rank.call_args.args[-2:], ({'excluded'}, ['identity']))
+                    self.assertEqual(rank.call_args.kwargs['key_prefixes'], ('mined2:templates:',))
+            return decision['label']
+
+        create, replica = 'create_then_set_timeout', 'remote_replica_recovery'
+        full = [row('h', hw, .90), row('c', container, .85)]
+        templates = [row('c', container, .90), row('h', hw, .81), row('b', container, .7)]
+        self.assertEqual(review(create, full, templates), container)
+        self.assertEqual(review('unrelated', full, templates), hw)
+        self.assertEqual(review(create, full, []), hw)
+        self.assertEqual(review(create, full, templates[:2] + [row('b', container, .7, 'c')]), hw)
+        self.assertEqual(review(create, full, [row('other', container, .9)] + templates[1:]), hw)
+        self.assertEqual(review(create, full, templates, transport_evidence={'rule':'ub_completion'}), hw)
+        strong = [row('os', os_label, .5), row('h', hw, .4)]
+        close = [row('os', os_label, .41), row('h', hw, .4)]
+        self.assertEqual(review(replica, strong, strong), os_label)
+        self.assertEqual(review(replica, close, strong), hw)
+        self.assertEqual(review(replica, strong, close), hw)
+        self.assertEqual(review(replica, strong, strong, override_method='two_target_retry_recovery'), hw)
+
+    def test_transport_vote_excludes_related_sources_and_invalid_types(self):
+        down, blip = 'ub端口故障-down', 'ub端口故障-闪断'
+        cases = [dict(id=k, source_id=source, label='硬件故障', status='confirmed', second_level_label=t)
+                 for k, source, t in [('a','1',blip), ('b','2',down), ('c','2',down), ('d','3',down)]]
+        matched = dict(decision=dict(label='硬件故障', transport_evidence=dict(rule='ub_bidirectional_wait')),
+                       knowledge_candidates=[dict(case_id=c['id'], score_norm=1.) for c in cases],
+                       candidates=[])
+        def suggest():
+            return engine.suggest_second_level([], matched, cases, [down, blip], ['self'])
+        self.assertEqual(suggest()['supporting_case_ids'], ['b', 'd'])
+        for changes in [{'status':'pending'}, {'identity':['self']}, {'second_level_label':'unknown'}]:
+            with self.subTest(changes=changes), patch.dict(cases[-1], changes):
+                self.assertIsNone(suggest()['label'])
+        matched['excluded_source_ids'] = ['3']
+        self.assertIsNone(suggest()['label'])
 
     def test_generated_report_uses_final_label_for_live_knowledge_cases(self):
         q, s, r, c, model, bank = fixtures()
@@ -347,7 +435,7 @@ class DefaultPolicyTests(unittest.TestCase):
 
     def test_misoperation_case_must_match_the_rule_label_pair(self):
         q, s, r, c, model, bank = fixtures()
-        q["status_codes"] = ["3"]
+        q["status_codes"] = ["9"]
         base = {"label": "业务故障", "status": "confirmed", "profile": q}
         cases = [{**base, "id": "other-user-case"},
                  {**base, "id": "usage-case", "second_level_label": "误操作故障-KVCache使用问题"}]
@@ -451,7 +539,7 @@ class DefaultPolicyTests(unittest.TestCase):
         model = {**model, 'view': 'all_context_v2', 'feature_names': ['query:legacy:status_codes:1004']}
         bank['sources'][0]['vector'] = {'query:legacy:status_codes:1001': 1.}
         data = report_data()
-        data['statistics']['code_distribution'] = {'items': [{'code': '3'}]}
+        data['statistics']['code_distribution'] = {'items': [{'code': '9'}]}
         data['faults'][0]['evidence_traces'] = [{'status_code': '1004'}]
         data['faults'].append({'id': 'F02', 'evidence_traces': [{'status_code': '1001'}]})
 
@@ -491,10 +579,25 @@ class DefaultPolicyTests(unittest.TestCase):
             self.assertEqual(result['faults'][0]['conclusion']['domain'],'硬件')
             self.assertEqual(result['label_matching']['retrieval_decision']['label'],'Worker故障')
             self.assertEqual(result['label_matching']['decision']['method'], 'numeric_units_classifier')
-            self.assertIn('分类依据：字典兜底（待核实）',html)
+            self.assertIn('故障类型依据：字典兜底（待核实）',html)
             self.assertNotIn('余弦 K4 参考投票：Worker故障',html)
             self.assertIn('分类器与参考投票结果不同',html)
             self.assertTrue(result['label_matching']['disagreement'])
+
+    def test_invalid_case_filters_stop_before_any_http_request(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(match_cases, '_http_json') as http:
+            path = Path(tmp) / 'features.json'
+            for features, flags in [
+                ({'min_confidence': '0.8'}, []),
+                ({'min_confidence': 1.1}, []),
+                ({'fault_type': 'brpc'}, []),
+                ({'operation': 'GET / SET'}, ['--operation-filter']),
+                ({}, ['--source', 'legacy']),
+            ]:
+                with self.subTest(features=features, flags=flags):
+                    path.write_text(json.dumps(features))
+                    self.assertEqual(match_cases.main([str(path), *flags]), 2)
+            http.assert_not_called()
 
     def test_http_matching_uses_numeric_sidecar_and_same_fallback(self):
         q,s,r,c,model,bank=fixtures()

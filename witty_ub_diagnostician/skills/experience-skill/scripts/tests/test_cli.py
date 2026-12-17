@@ -89,6 +89,15 @@ def test_delete_by_ids_and_source(monkeypatch, db, seeded_hub, capsys):
     assert "已删除来源为 data/wiki_hub/my.md 的经验" in out
 
 
+def test_search_without_type_uses_skills(monkeypatch, db, seeded_hub, capsys):
+    run_cli(monkeypatch, "sync")
+    capsys.readouterr()
+    run_cli(monkeypatch, "search-experiences", "--query", "kvcache", "--metadata-only")
+    output = capsys.readouterr().out
+    assert "my-skill" in output
+    assert "my-wiki" not in output
+
+
 def test_search_metadata_only(monkeypatch, db, seeded_hub, capsys):
     ExperienceService.add_experiences(ExperienceType.WIKI, "data/wiki_hub/my.md")
     run_cli(

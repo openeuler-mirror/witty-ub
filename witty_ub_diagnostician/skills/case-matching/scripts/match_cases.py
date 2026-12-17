@@ -123,13 +123,13 @@ OPERATION_FILTER_ENABLED = False
 # 「业务故障/误操作故障-KVCache使用问题」硬判定。查询侧错误码一旦命中 MISOPERATION_FAULT_CODES，
 # 本次故障即锁定为 业务故障/误操作故障-KVCache使用问题，并只召回该标签的案例，不再与其他类别竞争。
 # 码集 = KVCache 故障模式知识库「故障域=用户」的 16 个码，加上语义同属误操作故障的
-# 17/28/3004/3007/3009，并剔除 2/8/36——这三个码在现有案例库中分别挂在硬件/Worker/
-# 容器/Coordinator 场景上，不具备误操作的判别力；再剔除 0——0 是「无错误/成功」
-# 码，在硬件故障报告里同样会出现，纳入会误触发硬判定。
+# 17/28/3004/3007/3009，并剔除 2/3/8/36——这些码在现有案例库中分别挂在硬件/Worker/
+# 容器/Coordinator 场景上（如 3 的 Key not found 在硬件丢包时同样出现），不具备误操作
+# 的判别力；再剔除 0——0 是「无错误/成功」码，在硬件故障报告里同样会出现，纳入会误触发硬判定。
 MISOPERATION_FIRST_LEVEL = "业务故障"
 MISOPERATION_SECOND_LEVEL = "误操作故障-KVCache使用问题"
 MISOPERATION_FAULT_CODES: frozenset[str] = frozenset({
-    "1", "3", "9", "12", "17", "28",
+    "1", "9", "12", "17", "28",
     "2000", "2001", "2004", "2006",
     "3000", "3001", "3002", "3004", "3006", "3007", "3009",
 })
@@ -527,17 +527,32 @@ def _build_recall_query(features: dict, source: str = SOURCE_LIBRARY, misoperati
     if source == SOURCE_LEGACY and not kb_id:
         raise ValueError("legacy 通道的 kb_id 必填，且必须是真实存在的知识库 ID")
     if kb_id:
+        if not isinstance(kb_id, str):
+            raise ValueError("kb_id 须为知识库 ID 字符串")
         query["kb_id"] = kb_id
 
     if features.get("fault_type"):
-        query["fault_type"] = features["fault_type"]  # latency/connectivity/mixed/unknown
-    if features.get("min_confidence") is not None:
-        query["min_confidence"] = features["min_confidence"]
+        fault_type = features["fault_type"]
+        if not isinstance(fault_type, str):
+            raise ValueError("fault_type 须为字符串")
+        if source == SOURCE_LIBRARY and fault_type not in ("latency", "connectivity", "mixed", "unknown"):
+            raise ValueError("library 的 fault_type 可选 latency、connectivity、mixed、unknown")
+        query["fault_type"] = fault_type
+    confidence = features.get("min_confidence")
+    if confidence is not None:
+        if type(confidence) not in (float, int):
+            raise ValueError("min_confidence 须为 JSON 数值")
+        if source == SOURCE_LIBRARY and not 0 <= confidence <= 1:
+            raise ValueError("library 的 min_confidence 范围为 0～1")
+        query["min_confidence"] = confidence
 
     if source == SOURCE_LIBRARY:
         operation = features.get("operation")
         if OPERATION_FILTER_ENABLED and operation and str(operation).strip():
-            query["operation"] = _normalize_operation(operation)
+            operation = _normalize_operation(operation)
+            if operation not in ("GET", "SET", "MIXED", "N/A"):
+                raise ValueError("--operation-filter 的 operation 可选 GET、SET、MIXED、N/A")
+            query["operation"] = operation
         if misoperation:
             query["first_level_label"] = MISOPERATION_FIRST_LEVEL
             query["second_level_label"] = MISOPERATION_SECOND_LEVEL

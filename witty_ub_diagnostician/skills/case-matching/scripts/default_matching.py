@@ -1,11 +1,14 @@
 """Versioned report classifier with all-feature cosine K4 fallback."""
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 from functools import lru_cache
 import gzip
 import hashlib
 from itertools import combinations
 import json
 import math
+from multiprocessing import current_process
 from pathlib import Path
 import re
 
@@ -86,9 +89,35 @@ def report_observation_key(payload):
 _SCAN_LOG_DIR = object()
 
 
-def observe(payload,log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR):
-    profile,structured,raw=fixed_matching.extract_report(payload,log_dir)
-    context=extraction.scan(log_dir) if log_dir is not None else unknown_context()
+def _parallel_context(log_dir, files, v1_future):
+    # V2 reads only the file manifest from V1 until it merges the feature families.
+    # Use the fixed scan's manifest so both processes can work independently.
+    partial = {'families': {}, 'provenance': {'files': files}}
+    extra = extraction.upgrade(partial, log_dir, expected_files=files)
+    context = v1_future.result()
+    if context['provenance']['files'] != files:
+        raise ValueError('Log files changed during parallel feature extraction')
+    context['families'].update(extra['families'])
+    context['schema_version'] = extra['schema_version']
+    return context
+
+
+def observe(payload, log_dir=None, *, peer_witness=_SCAN_LOG_DIR, software_witness=_SCAN_LOG_DIR,
+            parallel=False):
+    with ExitStack() as stack:
+        v1_future = None
+        if parallel and log_dir is not None and not current_process().daemon:
+            try:
+                pool = stack.enter_context(ProcessPoolExecutor(max_workers=1))
+                v1_future = pool.submit(extraction.v1.scan, log_dir)
+            except (OSError, NotImplementedError):
+                # Some runtimes restrict process creation or shared semaphores.
+                pass
+        profile, structured, raw = fixed_matching.extract_report(payload, log_dir)
+        if v1_future is not None:
+            context = _parallel_context(log_dir, raw['provenance']['files'], v1_future)
+        else:
+            context = extraction.scan(log_dir) if log_dir is not None else unknown_context()
     witness = peer_activity.scan(log_dir)[0] if peer_witness is _SCAN_LOG_DIR else peer_witness
     if witness:
         context['peer_activity'] = witness
@@ -183,12 +212,62 @@ def rank_knowledge(query, references, cases, decision, excluded_sources=(), quer
     return [row for row in rows if row['score_norm'] > 0]
 
 
+def _transport_suggestion(matched, cases, allowed_labels, query_identities):
+    """Use transport-compatible neighbours only when the fault has direct log support."""
+    decision = matched['decision']
+    rule = (decision.get('transport_evidence') or {}).get('rule')
+    prefixes = {'rpc_peer_failure': '网卡故障-', 'ub_completion': 'ub端口故障-',
+                'ub_receive': 'ub端口故障-', 'ub_bidirectional_wait': 'ub端口故障-'}
+    if decision['label'] != '硬件故障' or rule not in prefixes:
+        return None
+    eligible = {c['id']: c for c in cases or () if c.get('status') == 'confirmed'
+                and c.get('label') == decision['label'] and c.get('second_level_label') in allowed_labels}
+    seen = set(query_identities)
+    sources = set(matched.get('excluded_source_ids', ()))
+    neighbours = []
+    for row in matched.get('knowledge_candidates', ()):
+        case = eligible.get(row['case_id'])
+        if not case or row['score_norm'] <= 0:
+            continue
+        source = case.get('source_id') or case['id']
+        identities = set(case.get('identity') or ())
+        if source in sources or seen & identities:
+            continue
+        sources.add(source)
+        seen.update(identities)
+        neighbours.append(case)
+        if len(neighbours) == 3:
+            break
+    support = defaultdict(list)
+    for case in neighbours:
+        label = case['second_level_label']
+        if label.startswith(prefixes[rule]):
+            support[label].append(case['id'])
+    if not support:
+        return None
+    # A wait timeout alone is non-specific. Require agreement across sources.
+    label = next(iter(support))
+    if rule == 'ub_bidirectional_wait':
+        label = max(support, key=lambda key: len(support[key]))
+        if len(support[label]) < 2:
+            return None
+    return {'label': label, 'supporting_case_ids': support[label], 'reason': rule,
+            'method': 'transport_case_match'}
+
+
 def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_identities=(), query_vector=None):
     """Predict the second-level label from concept-key cosine similarity within the
     component selected by the model; fall back to same-mode case consensus."""
     if not allowed_labels:
         return {'label': None, 'reason': 'no_allowed_second_level_labels'}
     first = matched['decision']['label']
+    if first == 'URMA故障' and matched['decision'].get('override_method') == 'urma_post_api':
+        label = 'URMA故障-数据通信API返回值异常'
+        if label in allowed_labels:
+            return {'label': label, 'method': 'trace_evidence', 'rule': 'urma_post_api'}
+    transport = _transport_suggestion(matched, cases, allowed_labels, query_identities)
+    if transport:
+        return transport
     concept_keys = [key for key, value in (query_vector or {}).items()
                     if value and key.startswith('query:semantic:C:')]
     if len(concept_keys) >= 2:
@@ -248,6 +327,49 @@ def suggest_second_level(fault_modes, matched, cases, allowed_labels, query_iden
     return {'label': None, 'reason': 'insufficient_case_support'}
 
 
+def _template_vote(decision, features, references, cases, excluded, identities):
+    rows, _ = cosine_matching.rank(features, references, cases, excluded, identities,
+                                   key_prefixes=('mined2:templates:',))
+    vote = cosine_matching.decide(rows)
+    decision['template_k4'] = {key: vote[key] for key in
+                               ('label', 'vote_method', 'distribution', 'supporting_case_ids')}
+    return vote, rows
+
+
+def _review_hardware(decision, facts, retrieval, rows, features, references, cases, excluded, identities):
+    """Review raw hardware predictions only. A recovered read or timed-out write alone is ambiguous."""
+    if (decision['label'] != '硬件故障' or decision.get('override_method')
+            or decision.get('transport_evidence') or len(rows) < 2 or rows[1]['score_norm'] <= 0):
+        return
+    if (facts.get('remote_replica_recovery') and retrieval['label'] == 'OS故障'
+            and retrieval['vote_method'] == 'top1_margin'):
+        rule, candidate = 'remote_replica_recovery', rows[0]
+    elif (facts.get('create_then_set_timeout') and rows[0]['first_level_label'] == '硬件故障'
+          and rows[1]['first_level_label'] == '容器故障'
+          and sorted(decision['scores'], key=decision['scores'].get, reverse=True)[1:2] == ['容器故障']):
+        rule, candidate = 'create_then_set_timeout', rows[1]
+    else:
+        return
+
+    vote, templates = _template_vote(decision, features, references, cases, excluded, identities)
+    label = candidate['first_level_label']
+    if (vote['vote_method'] != 'top1_margin' or vote['label'] != label
+            or templates[0]['case_id'] != candidate['case_id'] or templates[1]['score_norm'] <= 0):
+        return
+    if label == '容器故障':
+        # Require corroboration from a second source when reversing the full-vector ranking.
+        sources = {r['source_id'] for r in templates[:3]
+                   if r['first_level_label'] == label and r['score_norm'] > 0}
+        if len(sources) < 2:
+            return
+    step = dict(rule=rule, label=label, rows=facts[rule], full_case_id=candidate['case_id'],
+                template_matches=[{k: r[k] for k in ('case_id', 'source_id', 'first_level_label', 'score_norm')}
+                                  for r in templates[:3]])
+    decision['software_selection'] = dict(previous_label=decision['label'], previous_method=decision['method'],
+                                          steps=[step])
+    decision.update(classifier_label=decision['label'], label=label, override_method=rule)
+
+
 def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,references=None,
           query_identities=(),excluded_sources=(),allow_classifier=True,fallback_reason=None,assets_dir=None,
           mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False,
@@ -300,6 +422,7 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     retrieval=cosine_matching.decide(rows);numeric=extraction.vector('numeric_units',base,context)
     reason=fallback_reason if not allow_classifier else None;decision=None
     classifier_view = 'numeric_units'
+    pending_retry = None
     if allow_classifier:
         reason_prefix = 'numeric'
         try:
@@ -319,8 +442,10 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
                 decision = _predict_classifier(model, features, known, scope)
                 if classifier_view == 'all_context_v2' and model['metadata'].get('family_weights') == family_training.WEIGHTS:
                     ranked = sorted(decision['scores'], key=decision['scores'].get, reverse=True)
-                    override = peer_activity.select_override(ranked, context.get('peer_activity'))
-                    if override:
+                    override = peer_activity.select_override(ranked, context.get('peer_activity'), decision['scores'])
+                    if override and override[0] == 'retry_needs_template_vote':
+                        pending_retry = override[1]
+                    elif override:
                         method, witness = override
                         decision.update(label='硬件故障', classifier_label='Worker故障',
                                         override_method=method, peer_activity=witness)
@@ -331,19 +456,21 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     if mami_hit and mami_weight:
         decision=dict(retrieval);decision.update(method='mami_fused_cosine_k4',mami_applied=True,
                                                   mami_weight=mami_weight,fallback_reason='mami_fusion')
-    elif decision.get('override_method') == 'two_target_retry_recovery' and retrieval['label'] == 'OS故障':
-        template_rows, _ = cosine_matching.rank(
-            all_features, references, cases, excluded, query_identities, key_prefixes=('mined2:templates:',),
-        )
-        template_vote = cosine_matching.decide(template_rows)
-        decision['template_k4'] = {key: template_vote[key] for key in
-                                   ('label', 'vote_method', 'distribution', 'supporting_case_ids')}
-        if template_vote['label'] == 'OS故障':
+    elif (pending_retry or
+          (decision.get('override_method') == 'two_target_retry_recovery' and retrieval['label'] == 'OS故障')):
+        template_vote, _ = _template_vote(decision, all_features, references, cases, excluded, query_identities)
+        if pending_retry:
+            if template_vote['label'] == '硬件故障':
+                decision.update(label='硬件故障', classifier_label='Worker故障', peer_activity=pending_retry,
+                                override_method='two_target_retry_template_consensus')
+        elif template_vote['label'] == 'OS故障':
             decision.update(label='OS故障', override_method='two_target_retry_os_consensus')
     used_classifier = decision['method'] in CLASSIFIER_METHODS.values()
     if (decision['method'] == CLASSIFIER_METHODS['all_context_v2']
             and model['metadata'].get('family_weights') == family_training.WEIGHTS):
-        software_evidence.apply(decision, context.get('software_evidence') or {})
+        facts = context.get('software_evidence') or {}
+        software_evidence.apply(decision, facts)
+        _review_hardware(decision, facts, retrieval, rows, all_features, references, cases, excluded, query_identities)
     decision.update(policy=POLICY,fallback_used=not used_classifier)
     disagreement=bool(used_classifier and retrieval['label'] and
                       decision['label']!=retrieval['label'])

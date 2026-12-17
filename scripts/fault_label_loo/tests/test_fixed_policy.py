@@ -72,7 +72,7 @@ class FixedPolicyTests(unittest.TestCase):
 
     def test_misoperation_rule_is_shared_even_without_historical_cases(self):
         query, _, _, _ = inputs()
-        query['status_codes'] = ['3']
+        query['status_codes'] = ['9']
         result = fixed_matching.match(query, [])
         self.assertEqual(result['decision']['label'], '业务故障')
         self.assertEqual(result['decision']['second_level_label'], '误操作故障-KVCache使用问题')

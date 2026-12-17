@@ -47,7 +47,7 @@ def worker_report():
 class ReportConsistencyTests(unittest.TestCase):
     def test_report_trace_counts_after_classification(self):
         draft = worker_report()
-        draft["faults"][0]["evidence_traces"][0]["status_code"] = "3"
+        draft["faults"][0]["evidence_traces"][0]["status_code"] = "9"
         basic = draft["basic_info"]
         basic.update(operation="GET+SET", trace_scope={"source_log_ids": ["log-1"]})
         scope = {"kb_id": basic["kb_id"], **basic["trace_scope"]}
@@ -157,6 +157,27 @@ class ReportCaseVoteTests(unittest.TestCase):
         fault['conclusion']['type'] = WORKER_HANG
         errors, _ = render_report.validate(result)
         self.assertTrue(any('fault_type_decision.label' in error for error in errors))
+        # Altering the type-selection record too cannot change the classifier's component.
+        fault['conclusion'].update(domain='硬件', component='硬件故障', type='网卡故障-时延高')
+        selection = fault['label_matching']['fault_type_decision']
+        selection['classification'] = {k: fault['conclusion'][k] for k in ('domain', 'component', 'type')}
+        selection['label'] = fault['conclusion']['type']
+        self.assertTrue(any('脚本定界结果' in e for e in render_report.validate(result)[0]))
+
+
+    def test_post_api_evidence_without_historical_examples_respects_valid_draft(self):
+        matched = dict(decision=dict(label='URMA故障', method='all_context_classifier',
+                                     override_method='urma_post_api'), candidates=[])
+        api = 'URMA故障-数据通信API返回值异常'
+        for draft in [None, 'URMA故障-建链异常']:
+            fault = worker_report()['faults'][0]
+            fault['label_matching'] = {}
+            fault['conclusion']['type'] = draft
+            generate_report._apply_label(fault, matched, [], [])
+            selection = fault['label_matching']['fault_type_decision']
+            self.assertEqual(selection['method'], 'draft' if draft else 'trace_evidence')
+            self.assertEqual(selection['label'], draft or api)
+            self.assertEqual(fault['conclusion']['type'], draft or api)
 
     def test_valid_draft_keeps_its_subtype_and_records_case_suggestion(self):
         data = worker_report()
@@ -194,19 +215,20 @@ class ReportCaseVoteTests(unittest.TestCase):
         errors, _ = render_report.validate(result)
         self.assertTrue(any('fault_type_decision.label' in error for error in errors))
 
-    def test_valid_draft_is_kept_when_the_model_abstains(self):
+    def test_abstention_cannot_be_overridden_by_a_draft_or_fallback(self):
         data = worker_report()
         data['faults'][0]['conclusion'].update(
             domain='软件', component='Worker故障', type=WORKER_EXIT,
         )
+        data['faults'][0]['classification_fallback'] = dict(data['faults'][0]['conclusion'])
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, [], work_dir=Path(tmp))
 
         fault = result['faults'][0]
         self.assertIsNone(fault['label_matching']['decision']['label'])
-        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'draft')
-        self.assertEqual(fault['conclusion']['type'], WORKER_EXIT)
-        self.assertEqual(render_report.validate(result)[0], [])
+        self.assertEqual(fault['label_matching']['fault_type_decision']['method'], 'unresolved')
+        self.assertEqual([fault['conclusion'][key] for key in ('domain', 'component', 'type')], [None] * 3)
+        self.assertTrue(render_report.validate(result)[0])
 
     def test_ranked_confirmed_match_precedes_catalog_fallback_without_consensus(self):
         for variation, reason in (
@@ -250,24 +272,25 @@ class ReportCaseVoteTests(unittest.TestCase):
         data['faults'][0]['conclusion'].update(
             domain='软件', component='Worker故障', type=WORKER_EXIT,
         )
-        data['faults'][0]['evidence_traces'][0]['status_code'] = '3'
+        data['faults'][0]['evidence_traces'][0]['status_code'] = '9'
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, worker_cases(), work_dir=Path(tmp))
         fault = result['faults'][0]
         self.assertEqual(fault['conclusion']['domain'], '用户')
+        self.assertNotIn('draft_classification', fault['label_matching'])
         self.assertEqual(fault['conclusion']['component'], '业务故障')
         self.assertEqual(fault['conclusion']['type'], '误操作故障-KVCache使用问题')
         self.assertEqual(fault['label_matching']['fault_type_decision'], {
-            'method': 'misoperation_rule', 'label': '误操作故障-KVCache使用问题', 'misoperation_codes': ['3'],
+            'method': 'misoperation_rule', 'label': '误操作故障-KVCache使用问题', 'misoperation_codes': ['9'],
             'classification': {'domain': '用户', 'component': '业务故障', 'type': '误操作故障-KVCache使用问题'},
         })
 
     def test_usage_rule_recalls_only_the_corresponding_catalog_type(self):
         data = worker_report()
-        data['faults'][0]['evidence_traces'][0]['status_code'] = '3'
+        data['faults'][0]['evidence_traces'][0]['status_code'] = '9'
         query, _, _, _ = inputs()
         case = {'label': '业务故障', 'status': 'confirmed',
-                'profile': {**query, 'status_codes': ['3']}}
+                'profile': {**query, 'status_codes': ['9']}}
         cases = [
             {**case, 'id': 'usage-case', 'second_level_label': '误操作故障-KVCache使用问题'},
             {**case, 'id': 'legacy-usage-case', 'label': '用户相关故障', 'second_level_label': '使用问题'},
@@ -354,7 +377,8 @@ class ReportCaseVoteTests(unittest.TestCase):
 
 class ReportCatalogTests(unittest.TestCase):
     def test_reports_require_a_valid_catalog_fallback_when_draft_and_cases_are_missing(self):
-        payload = report_data()
+        self.enterContext(k4_only_registry())
+        payload = worker_report()
         payload['incident_summary'] = {'primary_fault_id': 'F01', 'one_line_conclusion': '进程故障'}
         fault = payload['faults'][0]
         classification = {'domain': '软件', 'component': 'Worker故障', 'type': WORKER_EXIT}
@@ -371,17 +395,23 @@ class ReportCatalogTests(unittest.TestCase):
                 self.assertEqual(generate_report.main([*argv, '--allow-incomplete']), 2)
                 self.assertEqual(generate_report.main([str(draft), str(json_path), '--cases', str(cases), '--labels-only']), 2)
             self.assertIn('F01', stderr.getvalue())
-            self.assertIn('classification_fallback', stderr.getvalue())
+            self.assertIn('脚本未定界', stderr.getvalue())
+            self.assertNotIn('classification_fallback', stderr.getvalue())
             self.assertFalse(html_path.exists())
             self.assertFalse(html_path.with_suffix('.json').exists())
             self.assertFalse(json_path.exists())
+            # A scripted component permits a type fallback within that component.
+            cases.write_text(json.dumps([{**case, 'second_level_label': None} for case in worker_cases()]))
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(generate_report.main(argv), 2)
+            self.assertIn('classification_fallback.type', stderr.getvalue())
             fault['classification_fallback'] = {**classification, 'component': 'SDK故障'}
             draft.write_text(json.dumps(payload))
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                 generate_report.main(argv)
             self.assertEqual(error.exception.code, 2)
             self.assertFalse(html_path.exists())
-            fault['classification_fallback'] = {**classification, 'reason': '取证显示 Worker 进程退出'}
+            fault['classification_fallback'] = {'type': WORKER_EXIT, 'reason': '取证显示 Worker 进程退出'}
             draft.write_text(json.dumps(payload))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(generate_report.main([str(draft), str(json_path), '--cases', str(cases), '--labels-only']), 0)
@@ -396,14 +426,14 @@ class ReportCatalogTests(unittest.TestCase):
             html = html_path.read_text()
             self.assertIn('故障域</div><div class="hero-metric-value">软件</div>', html)
             self.assertIn('故障组件</div><div class="hero-metric-value">Worker故障</div>', html)
-            self.assertIn('分类依据：字典兜底（待核实）', html)
+            self.assertIn('故障类型依据：字典兜底（待核实）', html)
             self.assertNotIn(WORKER_EXIT, html)
 
     def test_agent_report_command_renders_the_rule_label(self):
         cases = worker_cases()
         payload = worker_report()
         payload['basic_info']['kb_id'] = None
-        payload['faults'][0]['evidence_traces'][0]['status_code'] = '3'
+        payload['faults'][0]['evidence_traces'][0]['status_code'] = '9'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/'draft.json').write_text(json.dumps(payload))

@@ -17,15 +17,10 @@
 
 ## 使用流程
 
-1. 调用 latency-analysis / failure-code-analysis / brpc-diagnosis skill 完成诊断
-2. 用 `scripts/render_report.py --spec <板块>` 查字段清单，据此写数据 JSON；读取
-   [故障分类参考](references/log_label.json)，为每条故障的 `conclusion` 填写
-   `domain`、`component`、`type`（草稿证据不足时可以留空，最终报告必须是一条完整字典路径）
-3. 用 `python3 scripts/generate_report.py /tmp/report_data.json /tmp/report_classified.json --labels-only`
-   生成分类。生成器优先采用脚本选定的组件，再依次从草稿、匹配历史案例和字典中补齐该组件下的类型。
-   若提示缺少兜底路径，按 [故障分类流程](SKILL.md#故障分类) 补填后重跑，再用
-   `python3 scripts/render_report.py /tmp/report_classified.json --validate-only` 校验 JSON
-4. 需要 HTML 时运行 `python3 scripts/render_report.py /tmp/report_classified.json`，同时生成 JSON 侧车
+1. KVCache 运行 `scripts/prepare_report.py <kb_id> <工作目录>`，按终端证据摘要分诊，保留完整快照供下钻。BRPC 沿用批次诊断流程。
+2. 用 `render_report.py --spec observations,explanation,top,incident_summary,root_cause,propagation,solution,statistics` 一次取字段。使用相邻 experience-skill 的 `search.sh --query "<现场症状>"` 获取经验文档路径。
+3. 为各故障写观测、归因桶和 trace 引用。运行 `generate_report.py draft.json labelled.json --observations observations.json --labels-only --api-base <后端地址>`，有原始日志时传 `--log-dir`。已有完整草稿时省略 `--observations`。
+4. 定界后按故障 ID 写一次 explanation.json。用 `render_report.py labelled.json --explanation explanation.json --validate-only` 校验，同一输入以 `--check-sections` 渲染 HTML 和完整 JSON 侧车。
 5. 把报告路径与摘要交给用户；用户确认「报告 OK」后先确认整份报告
    （`POST /diagnostic_report/{report_id}/confirm`，带页面所见的 `expected_sidecar_hash`），
    再从目标故障生成案例草稿

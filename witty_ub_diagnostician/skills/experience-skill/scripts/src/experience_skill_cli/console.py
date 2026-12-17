@@ -6,6 +6,8 @@ import sys
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from experience_skill_cli.manager.content_searcher import ContentSearcher
+
 if TYPE_CHECKING:
     from experience_skill_cli.schema.exprience import Experience
     from experience_skill_cli.service.experience_service import HybridSearchResult
@@ -136,6 +138,12 @@ _EXPERIENCE_FIELDS = [
 ]
 
 
+def print_document_path(exp: Experience) -> None:
+    document = ContentSearcher.resolve_md_file(exp.source, exp.type)
+    if document:
+        echo(f"{'文档':<12}: {document}")
+
+
 def print_experience(exp: Experience, index: int | None = None) -> None:
     """格式化打印一条经验的所有字段。"""
     if index is not None:
@@ -144,6 +152,7 @@ def print_experience(exp: Experience, index: int | None = None) -> None:
         section("经验详情")
     for label, attr in _EXPERIENCE_FIELDS:
         echo(f"{label:<12}: {_format_value(getattr(exp, attr, ''))}")
+    print_document_path(exp)
 
 
 def print_experience_list(exps: list[Experience], total: int | None = None) -> None:
@@ -218,4 +227,5 @@ def print_hybrid_search_results(
 
         # 来源
         echo(f"{'来源':<12}: {exp.source}")
+        print_document_path(exp)
         echo(f"{'是否热门':<12}: {'是' if exp.is_hot else '否'}")
