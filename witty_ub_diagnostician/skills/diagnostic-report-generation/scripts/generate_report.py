@@ -33,6 +33,8 @@ import match_cases
 import default_matching
 import baseline_matching
 from report_trace_counts import attach_trace_counts
+from report_logs import resolve_logs
+from trace_plan import classification_fault, read_plan
 
 HISTORICAL_SOURCE = 'diag_case_library'
 KNOWLEDGE_SOURCES = {
@@ -277,9 +279,10 @@ def _apply_label(target, matched, cases, query_identities):
     }
 
 
-def _fault_observations(faults, log_dir, timings, peer_witnesses=None, software_witnesses=None):
+def _fault_observations(faults, log_dir, timings, peer_witnesses=None, software_witnesses=None, trace_ids=None):
     """Partition original log rows by cited trace before running the shared extractors."""
-    trace_ids = [default_matching.peer_activity.fault_trace_ids(fault) for fault in faults]
+    if trace_ids is None:
+        trace_ids = [default_matching.peer_activity.fault_trace_ids(fault) for fault in faults]
     owners = defaultdict(list)
     for index, ids in enumerate(trace_ids):
         for trace_id in ids:
@@ -315,7 +318,7 @@ def _fault_observations(faults, log_dir, timings, peer_witnesses=None, software_
             yield observations
 
 
-def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None, classifier_model=None, *, timings=None):
+def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None, classifier_model=None, *, timings=None, evidence_groups=None):
     """Classify each fault from its own observations, with a report-wide audit record."""
     if timings is None:
         timings = ClassificationTimings()
@@ -334,11 +337,18 @@ def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None
     observed_payload = payload if faults else {**payload, 'faults': [payload]}
     assets_dir=default_matching.model_registry.active_directory() or default_matching.ASSETS
     trace_groups = [default_matching.peer_activity.fault_trace_ids(f) for f in faults] if len(targets) > 1 else []
+    if evidence_groups:
+        trace_groups = [evidence_groups[f["id"]]["trace_ids"] for f in faults]
+        observed_payload = {**observed_payload, "faults": [
+            classification_fault(f, evidence_groups[f["id"]]) for f in faults]}
     with timings.measure('节点通信日志扫描'):
         report_peer, fault_peers = default_matching.peer_activity.scan(log_dir, trace_groups)
     software = default_matching.software_evidence
     groups = [software.report_anchors(observed_payload)]
-    if len(targets) > 1:
+    if evidence_groups:
+        groups = [set(evidence_groups[payload["incident_summary"]["primary_fault_id"]]["trace_ids"])]
+        groups.extend(map(set, trace_groups))
+    elif len(targets) > 1:
         groups.extend(software.anchors(f) for f in faults)
     with timings.measure('软件证据日志扫描'):
         report_software, *fault_software = software.scan(log_dir, groups)
@@ -377,7 +387,8 @@ def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None
         _apply_label(target, matched, knowledge_cases, query_identities)
         _apply_knowledge_matches(target,matched,knowledge_cases)
     else:
-        for index, observations in enumerate(_fault_observations(faults, log_dir, timings, fault_peers, fault_software)):
+        for index, observations in enumerate(_fault_observations(
+                observed_payload["faults"], log_dir, timings, fault_peers, fault_software, trace_groups)):
             target = faults[index]
             stem = f'fault-{index}'
             fault_hashes = _write_evidence(directory, stem, *observations)
@@ -386,6 +397,11 @@ def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None
             _apply_label(target, fault_match, knowledge_cases, query_identities)
             _apply_knowledge_matches(target,fault_match,knowledge_cases)
             (directory/(stem+'.matches.json')).write_text(json.dumps(fault_match,ensure_ascii=False,indent=2)+'\n')
+    if evidence_groups:
+        for f in faults:
+            group = evidence_groups[f["id"]]
+            f["label_matching"]["trace_group"] = {**{k: v for k, v in group.items() if k != "trace_ids"},
+                                                    "trace_count": len(group["trace_ids"])}
     update_incident_classification(result)
     return result
 
@@ -395,21 +411,30 @@ def main(argv=None):
     parser.add_argument('data', type=Path, help='Agent 准备的观测和诊断报告 JSON')
     parser.add_argument('out', type=Path, nargs='?', help='输出 HTML；默认沿用报告 skill 的持久化目录')
     parser.add_argument('--cases', type=Path, help='已准备案例信封；不提供时检索已确认案例库')
-    parser.add_argument('--log-dir', type=Path, help='本次现场原始日志；缺失时明确记录未知观测')
+    parser.add_argument('--log-dir', type=Path, help='显式指定原始日志目录，在线 KVCache 默认按资产库定位')
     parser.add_argument('--api-base', help='在线案例库地址，默认读取 WITTY_API_BASE')
     parser.add_argument('--trace-stats', type=Path, help='离线模式下使用同范围 /stats/report_trace_counts 的完整响应')
     parser.add_argument('--classifier-model',type=Path,help='覆盖默认分类器权重；退化路径为全特征余弦 K4')
     parser.add_argument('--allow-incomplete', action='store_true')
     parser.add_argument('--labels-only', action='store_true', help='只生成已应用固定标签的 JSON，不渲染 HTML')
-    parser.add_argument('--observations', type=Path, help='与取证草稿组装的逐故障观测 JSON，配合 --labels-only')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--auto-observations', action='store_true', help='使用 prepare_report 自动分组与跨 Trace 证据')
+    selection.add_argument('--observations', type=Path, help='与取证草稿组装的逐故障观测 JSON，配合 --labels-only')
     args = parser.parse_args(argv)
     timings = ClassificationTimings()
     payload = json.loads(args.data.read_text())
-    if args.observations:
+    if args.labels_only and not args.observations and not payload.get("faults") and (args.data.parent / "trace-plan.json").exists():
+        args.auto_observations = True
+    plan = None
+    if args.auto_observations or args.observations:
         if not args.labels_only:
             parser.error('--observations 需要 --labels-only，取得定界后再补写报告正文')
         try:
-            records = json.loads(args.observations.read_text(encoding='utf-8'))
+            if args.auto_observations:
+                plan = read_plan(args.data.parent, payload)
+                records = plan
+            else:
+                records = json.loads(args.observations.read_text(encoding='utf-8'))
             payload = assemble_observations(payload, records, args.data.parent)
         except (OSError, KeyError, ValueError) as error:
             parser.error(str(error))
@@ -419,6 +444,8 @@ def main(argv=None):
     output = args.out
     if args.labels_only and output is None:
         output = args.data.with_name(args.data.stem + '.labelled.json')
+    if plan and output.resolve() == (args.data.parent / 'trace-plan.json').resolve():
+        parser.error('标签输出不能覆盖自动分组')
     if args.observations and output.resolve() == args.observations.resolve():
         parser.error('标签输出不能覆盖观测输入')
     if args.labels_only and output.resolve() == args.data.resolve():
@@ -427,8 +454,24 @@ def main(argv=None):
     work = (output.with_name(output.stem + '.matching') if output is not None else
             Path(mkdtemp(prefix='witty-report-', suffix='.matching')))
     try:
-        labelled = label_report(payload, cases, args.log_dir, work, args.api_base, args.classifier_model, timings=timings)
-    except ValueError as error:
+        api = args.api_base or os.environ.get('WITTY_API_BASE')
+        if (plan or args.observations) and not (args.cases and args.log_dir):
+            api = api or 'http://127.0.0.1:9772'
+        groups = plan["groups"] if plan else None
+        ids = {tid for group in groups.values() for tid in group["trace_ids"]} if groups else {
+            tid for f in payload.get("faults") or [payload] for tid in default_matching.peer_activity.fault_trace_ids(f)}
+        source_api = api if not args.cases or plan or args.observations else None
+        with resolve_logs(payload, args.data.parent, args.log_dir, source_api, ids) as (logs, audit):
+            if groups and audit and audit["source"] == "asset":
+                if any(g.get("log_id") and g["log_id"] not in audit["log_ids"] for g in groups.values()):
+                    raise ValueError("自动分组所用日志与当前资产绑定不一致")
+            labelled = label_report(payload, cases, logs, work, api, args.classifier_model,
+                                    timings=timings, evidence_groups=groups)
+            if plan and not labelled["label_matching"]["log_files"]:
+                raise ValueError("自动定界未读取到原始日志，请核对日志目录和取证范围")
+            if audit:
+                labelled["label_matching"]["log_source"] = audit
+    except (ValueError, OSError) as error:
         timings.print_summary()
         parser.error(str(error))
     labelled_path = work/'labelled_report.json'
@@ -446,7 +489,7 @@ def main(argv=None):
     if not unresolved:
         try:
             with timings.measure('Trace 统计'):
-                attach_trace_counts(labelled, args.api_base or os.environ.get('WITTY_API_BASE'), args.trace_stats)
+                attach_trace_counts(labelled, api, args.trace_stats)
         except (ValueError, OSError) as error:
             timings.print_summary()
             parser.error(str(error))

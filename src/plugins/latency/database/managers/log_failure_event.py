@@ -721,7 +721,8 @@ class LogFailureEventPGManager:
                 if req.sort_desc
                 else TraceFailureEvent.timestamp.asc()
             )
-            stmt = stmt.order_by(order)
+            # Equal timestamps must retain a stable order across evidence pages.
+            stmt = stmt.order_by(order, TraceFailureEvent.id.asc())
             offset = (req.page_num - 1) * req.page_cnt
             stmt = stmt.offset(offset).limit(req.page_cnt)
 

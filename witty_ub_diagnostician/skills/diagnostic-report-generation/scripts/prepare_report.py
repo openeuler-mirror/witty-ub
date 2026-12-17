@@ -15,6 +15,7 @@ from uuid import uuid4
 from evidence_summary import build_summary
 import error_features
 import latency_features
+import trace_plan
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "case-matching/scripts"))
 from match_cases import _http_json
@@ -150,8 +151,8 @@ def collect_stages(evidence, request):
                      "detail": f"归因样本 {f['trace_cnt']} 条，其中异常标记 {f['anomalous_cnt']} 条"})
     print(f"{operation} 归因样本 {result['sample_cnt']} 条")
     truncated = "已截断" if result["truncated"] else "未截断"
-    return {"operation": operation, "total_p99_ms": "—", "stages": rows,
-            "conclusion": f"互斥归因桶共 {result['sample_cnt']} 条样本；{truncated}"}
+    return result, {"operation": operation, "total_p99_ms": "—", "stages": rows,
+                    "conclusion": f"互斥归因桶共 {result['sample_cnt']} 条样本；{truncated}"}
 
 
 def collect_latency_cards(evidence, request):
@@ -177,6 +178,7 @@ def collect(evidence, args):
     kb = evidence.query("kb", "/log_kb/" + quote(kb_id, safe=""))["response"]["result"]["kb"]
     files = list_files(evidence, kb_id)
     selected = [f for f in files if not args.log_id or f["id"] == args.log_id]
+    selected_ids = {f["id"] for f in selected}
     if not selected or any(str(f.get("log_type")).lower() != "kvcache" for f in selected):
         raise ValueError("指定范围没有 KVCache 日志或含其他日志类型，请核对文件或使用对应诊断流程")
     statuses = {f.get("overall_status") for f in selected}
@@ -193,18 +195,27 @@ def collect(evidence, args):
     tables = []
     statistics = {"stage_breakdowns": tables}
     operations = [args.operation] if args.operation else ["GET", "SET"]
+    events = []
+    stages = {}
     for operation in operations:
         request = {**scope, "operation": operation}
         with evidence.optional():
-            tables.append(collect_stages(evidence, request))
-        for dimension in ("error_codes", "pods", "links"):
+            stages[operation], table = collect_stages(evidence, request)
+            tables.append(table)
+        # Missing a whole operation or a page could change the primary fault. Retry before grouping.
+        dim = evidence.query(f"error_codes-{operation}", "/stats/error_codes", request)
+        top = dim["response"]["result"]["items"][:5]
+        print(f"{operation} Top 错误码", [(row["status_code"], row["trace_cnt"]) for row in top])
+        if top:
+            rows = trace_plan.collect_events(evidence, request)
+            if not rows or any(row["log_id"] not in selected_ids for row in rows):
+                raise ValueError(f"{operation} 异常事件为空或超出所选日志范围，请重新取证")
+            events.extend(rows)
             with evidence.optional():
-                dim = evidence.query(f"{dimension}-{operation}", "/stats/" + dimension, request)
-                if dimension == "error_codes":
-                    top = dim["response"]["result"]["items"][:5]
-                    print(f"{operation} Top 错误码", [(row["status_code"], row["trace_cnt"]) for row in top])
-                    if top:
-                        collect_error_traces(evidence, request, [row["status_code"] for row in top])
+                collect_error_traces(evidence, request, [row["status_code"] for row in top])
+        for dimension in ("pods", "links"):
+            with evidence.optional():
+                evidence.query(f"{dimension}-{operation}", "/stats/" + dimension, request)
         if len(operations) > 1:
             with evidence.optional():
                 evidence.query(f"heatmap-{operation}", "/stats/heatmap", request)
@@ -247,11 +258,19 @@ def collect(evidence, args):
     elif previous != collected:
         print(f"草稿已编辑，本次补齐的数据见 {base_path}")
     save(base_path, collected)
+    errors = {op: json.loads(path.read_text(encoding="utf-8")) for op in operations
+              if (path := evidence.directory / f"error-features-{op}.json").exists()}
+    plan = trace_plan.build_plan(events, stages, {"kb_id": kb_id, **trace_scope}, errors)
+    save(evidence.directory / "trace-plan.json", plan)
+    if plan["faults"]:
+        print(f"自动分组 {len(plan['faults'])} 项，主故障 F01；分类时使用 --auto-observations")
+    else:
+        print("未取得可分组的异常证据，请核对采集缺口和当前范围", file=sys.stderr)
     summary = build_summary(evidence.directory, heat_scope, operations, evidence.missing)
     save(evidence.directory / "evidence-summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
     print(f"证据摘要 {evidence.directory.resolve()}/evidence-summary.json；"
-          f"将逐故障观测写入 observations.json，使用 {draft.resolve()} --observations 组装分类输入。")
+          f"分组与证据见 trace-plan.json，草稿 {draft.resolve()}。")
 
 
 def api_time(value):
