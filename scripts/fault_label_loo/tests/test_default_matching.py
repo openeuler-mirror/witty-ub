@@ -195,7 +195,7 @@ class DefaultPolicyTests(unittest.TestCase):
         model['metadata']['family_weights'] = engine.family_training.WEIGHTS.copy()
         model['coefficients'][model['classes'].index('容器故障')] = [3.]
         self.assertEqual(decision()['label'], 'Worker故障')
-        q['status_codes'] = ['3']
+        q['status_codes'] = ['9']
         self.assertEqual(decision()['method'], 'misoperation_rule')
 
     def test_software_evidence_refines_only_weighted_classifier_decisions(self):
@@ -216,7 +216,7 @@ class DefaultPolicyTests(unittest.TestCase):
         self.assertEqual((decision['classifier_label'], decision['label']), ('Worker故障', 'URMA故障'))
         self.assertEqual(decision['software_selection']['steps'][0]['rows'][0]['line'], 1)
         self.assertNotIn('software_selection', match(allow_classifier=False))
-        q['status_codes'] = ['3']
+        q['status_codes'] = ['9']
         self.assertEqual(match()['method'], 'misoperation_rule')
 
     def test_two_target_retry_os_review_requires_both_votes_in_the_same_scope(self):
@@ -435,7 +435,7 @@ class DefaultPolicyTests(unittest.TestCase):
 
     def test_misoperation_case_must_match_the_rule_label_pair(self):
         q, s, r, c, model, bank = fixtures()
-        q["status_codes"] = ["3"]
+        q["status_codes"] = ["9"]
         base = {"label": "业务故障", "status": "confirmed", "profile": q}
         cases = [{**base, "id": "other-user-case"},
                  {**base, "id": "usage-case", "second_level_label": "误操作故障-KVCache使用问题"}]
@@ -539,7 +539,7 @@ class DefaultPolicyTests(unittest.TestCase):
         model = {**model, 'view': 'all_context_v2', 'feature_names': ['query:legacy:status_codes:1004']}
         bank['sources'][0]['vector'] = {'query:legacy:status_codes:1001': 1.}
         data = report_data()
-        data['statistics']['code_distribution'] = {'items': [{'code': '3'}]}
+        data['statistics']['code_distribution'] = {'items': [{'code': '9'}]}
         data['faults'][0]['evidence_traces'] = [{'status_code': '1004'}]
         data['faults'].append({'id': 'F02', 'evidence_traces': [{'status_code': '1001'}]})
 

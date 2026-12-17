@@ -47,7 +47,7 @@ def worker_report():
 class ReportConsistencyTests(unittest.TestCase):
     def test_report_trace_counts_after_classification(self):
         draft = worker_report()
-        draft["faults"][0]["evidence_traces"][0]["status_code"] = "3"
+        draft["faults"][0]["evidence_traces"][0]["status_code"] = "9"
         basic = draft["basic_info"]
         basic.update(operation="GET+SET", trace_scope={"source_log_ids": ["log-1"]})
         scope = {"kb_id": basic["kb_id"], **basic["trace_scope"]}
@@ -272,7 +272,7 @@ class ReportCaseVoteTests(unittest.TestCase):
         data['faults'][0]['conclusion'].update(
             domain='软件', component='Worker故障', type=WORKER_EXIT,
         )
-        data['faults'][0]['evidence_traces'][0]['status_code'] = '3'
+        data['faults'][0]['evidence_traces'][0]['status_code'] = '9'
         with tempfile.TemporaryDirectory() as tmp:
             result = generate_report.label_report(data, worker_cases(), work_dir=Path(tmp))
         fault = result['faults'][0]
@@ -281,16 +281,16 @@ class ReportCaseVoteTests(unittest.TestCase):
         self.assertEqual(fault['conclusion']['component'], '业务故障')
         self.assertEqual(fault['conclusion']['type'], '误操作故障-KVCache使用问题')
         self.assertEqual(fault['label_matching']['fault_type_decision'], {
-            'method': 'misoperation_rule', 'label': '误操作故障-KVCache使用问题', 'misoperation_codes': ['3'],
+            'method': 'misoperation_rule', 'label': '误操作故障-KVCache使用问题', 'misoperation_codes': ['9'],
             'classification': {'domain': '用户', 'component': '业务故障', 'type': '误操作故障-KVCache使用问题'},
         })
 
     def test_usage_rule_recalls_only_the_corresponding_catalog_type(self):
         data = worker_report()
-        data['faults'][0]['evidence_traces'][0]['status_code'] = '3'
+        data['faults'][0]['evidence_traces'][0]['status_code'] = '9'
         query, _, _, _ = inputs()
         case = {'label': '业务故障', 'status': 'confirmed',
-                'profile': {**query, 'status_codes': ['3']}}
+                'profile': {**query, 'status_codes': ['9']}}
         cases = [
             {**case, 'id': 'usage-case', 'second_level_label': '误操作故障-KVCache使用问题'},
             {**case, 'id': 'legacy-usage-case', 'label': '用户相关故障', 'second_level_label': '使用问题'},
@@ -433,7 +433,7 @@ class ReportCatalogTests(unittest.TestCase):
         cases = worker_cases()
         payload = worker_report()
         payload['basic_info']['kb_id'] = None
-        payload['faults'][0]['evidence_traces'][0]['status_code'] = '3'
+        payload['faults'][0]['evidence_traces'][0]['status_code'] = '9'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/'draft.json').write_text(json.dumps(payload))
