@@ -24,7 +24,7 @@ allowed-tools: >
 同一步中，文件路径和字段已知、读取之间没有依赖时，必须合并为一次本地工具调用，只返回所需字段。例如，一次读取 GET/SET 快照中的阶段耗时、客户端耗时和样本数，按操作分别输出；读取 `labelled.json` 时一次提取各故障的 ID、标签、类型来源及报告范围计数。只有前一结果决定下一读取目标时才拆开调用。
 
 1. **取证。** KVCache 先运行 `prepare_report.py`，直接使用其知识库核验结果和证据摘要。BRPC 使用下文的批次与节点结果。每次补查前必须能指出缺哪项证据、它会改变哪项判断或补齐哪个必填字段。先按摘要路径取已有快照，仅在对应范围无可用结果时请求接口。遇到空输出必须核对实际键路径，区分字段缺失与合法空集；禁止轮流猜字段或原样重发已成功的查询。
-2. **写观测。** 新写观测前必须先运行 `render_report.py --spec observations`。证据范围、指标含义和可用 trace 已明确时，立即写 `observations.json`。可选证据取不到时记录缺口，收窄结论。分类前只写观测；分类后直接写解释文件，禁止先在对话里展开整份草稿。查字段或枚举先用对应板块的 `--spec`；只有契约缺项或工具报错时才定点查文档或实现。
+2. **核对观测。** KVCache 使用脚本生成的 `trace-plan.json`，无需手写观测。在同一工作目录运行下文的 `--auto-observations --labels-only`。缺少分组时核对异常和采集缺口，不虚构故障。已有人工观测、历史完整草稿和 BRPC 保留原入口。
 3. **分类后写解释。** 取得各故障的脚本标签后，以 `labelled.json` 的故障 ID、标签来源、证据引用和已知缺口为依据，只取本轮要写的字段。按需一次查询所需解释板块的 `--spec`，直接按 ID 写解释。禁止为撰写摘要重新倾倒完整日志、分类字典或已有草稿。
 4. **校验、渲染、交付。** 按下文运行独立校验和 HTML 章节自检。只修复报错涉及的输入，再从受影响的环节继续。自检成功且产物路径已返回，立即交付；禁止为核对同一结果重新分类、重新渲染或逐项搜索模板。
 
@@ -47,7 +47,8 @@ python3 "$scripts/prepare_report.py" "$kb_id" "$work"
 - 按用户范围传 `--log-id`、`--operation GET|SET`、`--start-time`、`--end-time`。可选接口失败见 `collection-status.json`；同目录重试只补缺失响应，保留已编辑的 `draft.json`。新调查另建目录。
 - `basic_info.trace_scope` 记录用户要求的范围：单次上传填 `{"source_log_ids":["本次上传的日志ID"]}`，全库填 `{}`。仅用户限定时加 `operation`、`start_time`、`end_time`（左闭右开）。故障高峰时段另作证据。
 - 有准确起止时间时按页提取错误分布；全库一页收全非空桶时按实际边界取有界快照。有界、同操作、可限定单文件时也取 AVG/P99.99，两份均为单桶才写卡片。GET/SET 保留独立范围和分母。仅用 `error_features.py` / `latency_features.py` 提取同范围快照，固定取证已完成的直接复用。多故障按范围取 `error-features-GET.json` 等，需按码拆分时可给 `error-series-GET.json` 中的 series 加 codes 再运行提取器。“待判定”结合 trace 确认。
-- 多个异常先按时间窗、组件调用关系、影响范围判断是否同源，再填主次故障、关系和处置计划。每个故障最多 5 条同范围、去重的代表 trace，沿用现场 `trace_id` 和可用的 `failure_mode_id`，`why` 写明错误过滤条件或归因桶证据耗时 Top 口径，无代表 trace 时省略。[多故障分诊、计数及缺失值口径](references/REPORT_DETAILS.md)
+- 自动分组先区分日志来源、集群和异常表现，同组事件间隔超过 180 秒另起一组。GET/SET 的统计仍分别提取。按直接传输异常、一般请求错误、对象未命中、连接重建、独立时延桶排序。仅有建链错误 1009 时与一般请求错误同级。同级先比较去重 Trace 数，再按时间及固定键排序。F01 为主故障，其余分组单独列出，不据此推断因果。按实际证据补充关系及处置建议。分组可能是同一根因的多个表现。
+- 分类扫描使用组内 Trace 集合，报告每组只展示最多 5 条。原始日志路径由资产库和用户限定的日志 ID 确定。快照过期须换新工作目录采集。证据不足时如实说明。[多故障分诊与计数](references/REPORT_DETAILS.md)
 - `fault_type=brpc` 时，`basic_info` 取自 `brpc_diag_batch`，`conclusion.fault_function` 取自 `brpc_diag_node`，其余观测用于分类。`statistics` 取 `GET /brpc-diagnosis/batch/{batch_id}/summary`（components → top_pods / top_failure_modes → peak_window），全库用 `GET /brpc-diagnosis/knowledge/{kb_id}/summary`，可省略 `top_hosts`。
 
 取证脚本在终端返回 `evidence-summary.json` 的内容。按 GET/SET 读取归因样本分母及异常标记数、错误码、热点、代表 trace 完整 ID、日志摘录与原始快照相对路径。写结论前必须核对两项口径：
@@ -61,26 +62,24 @@ python3 "$scripts/prepare_report.py" "$kb_id" "$work"
 sh "$scripts/../../experience-skill/search.sh" --query "<现场错误或症状>" --top-k 3
 ```
 
-将逐故障观测写入 `$work/observations.json`，按 `--spec observations` 提供 `faults[]`、稳定 ID、主次、范围和真实 trace。`stage_refs` 指定操作、归因桶和阶段判断，脚本引用原始 features。整份错误分布属于该故障时才填 `error_operation`；限定错误码或时间窗时用对应的内联 `error`。已有完整观测草稿或 BRPC 报告可直接使用原有草稿输入。
+若用户指定人工观测文件，使用 `--observations 文件路径` 代替 `--auto-observations`，字段见 `render_report.py --spec observations`。保留用户给定的主次、Trace 和阶段引用。
 
 ## 故障分类
 
 草稿 `conclusion.domain/component` 留空，`type` 按证据从[只读分类字典](references/log_label.json)选取，证据不足可为 `null`。有与当前证据相符的脚本标签直接复用。否则在撰写解释前运行：
 
 ```bash
-log_args=()
-if [ -n "${raw_log_dir:-}" ]; then log_args=(--log-dir "$raw_log_dir"); fi
-python3 "$scripts/generate_report.py" "$work/draft.json" "$work/labelled.json" --observations "$work/observations.json" --labels-only \
-  --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}" "${log_args[@]}"
+python3 "$scripts/generate_report.py" "$work/draft.json" "$work/labelled.json" --auto-observations --labels-only \
+  --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}"
 ```
 
-已有完整草稿时省略 `--observations`。
+已有完整草稿时省略 `--auto-observations`。仅在脚本明确提示类型缺失时，才可在 trace-plan.json 对应故障补写 classification_fallback，不改动其他字段。
 
 分类命令在标准错误输出一行“分类耗时”，列出实际执行的阶段；多故障的同一阶段累计计时。排查慢分类直接使用本次输出。
 
-`--log-dir` 指向现场原始日志；工作目录保存 API 快照。在线用 `--api-base`（省略时读 `WITTY_API_BASE`），省略 `--cases`；跨库读取已确认案例供逐故障引用，K4 只用其中已验证闭环的案例。离线可用 `--cases` 固定候选，无地址和候选时用已发布或内置参考库。运行资源随 skills 提供，推理不读 GT 或实验目录，不训练，部署权重与 LOO 逐折权重分开。
+在线 KVCache 默认自动定位，显式 `--log-dir` 用于离线回放或提供已解压的现场原始日志。工作目录保存 API 快照。在线用 `--api-base`（省略时读 `WITTY_API_BASE`），省略 `--cases`；跨库读取已确认案例供逐故障引用，K4 只用其中已验证闭环的案例。离线可用 `--cases` 固定候选，无地址和候选时用已发布或内置参考库。运行资源随 skills 提供，推理不读 GT 或实验目录，不训练，部署权重与 LOO 逐折权重分开。
 
-1. **误操作优先**。故障 `evidence_traces[].status_code` 或 `error.code_distribution.items[].code` 命中 `1/3/9/12/17/28/2000/2001/2004/2006/3000/3001/3002/3004/3006/3007/3009` 时，定为 `用户 → 业务故障 → 误操作故障-KVCache使用问题`，仅召回该类历史案例。
+1. **误操作优先**。故障 `evidence_traces[].status_code` 或 `error.code_distribution.items[].code` 命中 `1/9/12/17/28/2000/2001/2004/2006/3000/3001/3002/3004/3006/3007/3009` 时，定为 `用户 → 业务故障 → 误操作故障-KVCache使用问题`，仅召回该类历史案例。
 2. **域与组件由脚本确定**。单故障用报告级预测；多故障保留总体预测，再用每条故障的结构化观测与引用的 trace 日志分类，仅该故障无法分类时退化为余弦 K4。域取所选组件所属域，分类字段不进入查询特征。[默认分类策略](../case-matching/references/DEFAULT_LABEL_POLICY.md)
 3. **同组件内选类型**。优先采用有效的草稿类型。缺失时按代表 Trace 的 URMA 发送错误、传输证据匹配的同组件案例、概念相似度、共享 `failure_mode_id` 的独立来源共识、排序最高且标签合法的同组件案例依次选择。具体条件见 [默认标签策略](../case-matching/references/DEFAULT_LABEL_POLICY.md)。脚本已选组件但提示缺类型时，才在观测文件（完整草稿模式为原稿）对应故障的 `classification_fallback` 补字典内的 `type` 与现场依据 `reason`，交生成器校验。未选出可映射组件时保留未定界，取得新现场观测后再运行。禁止为改变定界而重跑或并列其他域与组件。
 4. **解释定界**。最终三级标签须为字典同一条记录的非空字符串。顶层和逐故障 `label_matching` 留存策略、模型 ID、观测哈希与退化原因，逐故障 `fault_type_decision` 记录类型来源。读取分类命令输出的各故障标签，按 ID 在 `explanation.json` 一次写入摘要、根因、传播、证据缺口与建议；引用案例时按需读取对应故障的 knowledge_matches。渲染器将解释与 labelled.json 合并。报告正文、摘要与对话逐字沿用脚本定界。

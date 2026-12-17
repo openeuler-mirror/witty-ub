@@ -77,9 +77,9 @@ work=$(mktemp -d)
 python3 "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/diagnostic-report-generation/scripts/prepare_report.py" "$kb_id" "$work"
 ```
 
-取证结束后先用终端输出的证据摘要分诊，只按缺口下钻对应快照。使用 `sh "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/search.sh" --query "<症状>" --top-k 3`，按结果的「文档」路径读取命中段落。按报告 Skill 一次查所需字段，将稳定故障 ID、主次、证据 trace 和归因桶引用写入 observations.json。
+取证结束后先用终端输出的证据摘要分诊，只按缺口下钻对应快照。使用 `sh "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/search.sh" --query "<症状>" --top-k 3`，按结果的「文档」路径读取命中段落。KVCache 默认使用取证脚本生成的 trace-plan.json。按该文件的故障 ID、主次和分组取证，不手写或改动分组，不按正文示例数量裁剪分类证据。
 
-使用报告 Skill 的 `generate_report.py "$work/draft.json" "$work/labelled.json" --observations "$work/observations.json" --labels-only --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}"`，有原始日志时追加 `--log-dir`。以返回的逐故障定界为依据，在 explanation.json 一次写入报告正文；校验和渲染均使用 `render_report.py "$work/labelled.json" --explanation "$work/explanation.json"`，分别传 `--validate-only`、`--check-sections`。完整草稿和 BRPC 可沿用原输入方式。
+使用报告 Skill 的 `generate_report.py "$work/draft.json" "$work/labelled.json" --auto-observations --labels-only --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}"`，KVCache 根据资产库自动核对原始日志目录。缺失或范围冲突时先核验绑定，不跳过日志。查询失败时只在当前独立工作目录内重试，禁止为生成报告修改共享脚本。以返回的逐故障定界为依据，在 explanation.json 一次写入报告正文；校验和渲染均使用 `render_report.py "$work/labelled.json" --explanation "$work/explanation.json"`，分别传 `--validate-only`、`--check-sections`。完整草稿和 BRPC 可沿用原输入方式。
 
 ## 调查方式
 

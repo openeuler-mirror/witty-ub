@@ -263,3 +263,24 @@ python3 scripts/fault_label_loo/verify_runtime_policy.py \
 
 此核验重放数值分类器与全特征余弦 K4，并单独记录缺数值时的混合退化结果。
 历史默认 K4 仍由 `fixed_matching.py` 明确调用，普通报告/本地/HTTP 最终决策改用 `default_matching.py`。
+
+## KVCache 报告回归
+
+在仓库根目录运行 `report_regression.py`。准备 `assets.json`，内容为案例名到资产库 ID 的映射，例如 `{"sample_a":"kb-id-a","sample_b":"kb-id-b"}`。每次指定全新的输出目录。各案例分目录保存取证、分类和渲染产物，日志位于同级 `<案例名>.log`。回放两版代码时应固定分类器版本、案例快照和原始日志。可通过 `WITTY_CLASSIFIER_MODEL_DIR` 指定已发布分类器所在的目录。
+
+```bash
+runner=scripts/fault_label_loo/report_regression.py
+python3 "$runner" fixed --assets assets.json --inputs inputs --logs data \
+  --cases confirmed.json --gt truth.md --out run-fixed
+
+python3 "$runner" e2e --assets assets.json --api-base http://127.0.0.1:9772 \
+  --cases confirmed.json --gt truth.md --out run-service
+
+python3 "$runner" e2e --assets assets.json --api-base http://127.0.0.1:9772 \
+  --gt truth.md --out run-live --expect run-service/predictions.json
+```
+
+- `fixed` 读取 `inputs/<案例名>.json` 的完整故障观测，按草稿 `basic_info.kb_name` 查找 `data/<原日志目录>`。保留旧分组、主故障和代表 Trace。此模式只使用映射的键，不访问资产库。
+- `e2e` 通过资产库 ID 重新取证，用自动分组和自动定位的日志完成定界，检查资产绑定、原始日志、唯一主故障、HTML 章节及渲染前后标签。指定 `--cases` 时固定历史案例，省略时实时检索案例库。正文使用最小测试文本，不调用 OpenCode、不发布正式报告，不评价大模型撰写质量。分类机需要能读取资产库登记的本地日志。
+- `--gt` 可选。预测结束后才读取 Markdown 表，数字序号行共七列，第 2 列为案例名，第 5 到 7 列为故障域、组件、类型。仅比较主故障，三项分别做精确匹配。输出 `scores.csv`、`summary.json` 和全量故障标签 `predictions.json`。未提供 GT 时省略计分。指定 `--expect` 时按所选案例检查全部故障 ID 和三级标签，差异或运行失败时返回非零。
+- 同批调试数据用于复现和排查退化。评估泛化时另备未参与调优的资产清单和 GT，并记录分类器版本与案例库快照。
