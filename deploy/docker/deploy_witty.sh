@@ -693,6 +693,12 @@ if [ "$DEPLOY_RAG" = true ]; then
     WITTY_NETWORK="$WITTY_NETWORK" bash "${SCRIPT_DIR}/deploy_rag.sh"
 fi
 
+# Check cached tags too. Never stop a working container for an old image.
+has_report_runtime() {
+    docker run --rm --network none --entrypoint /bin/bash "$1" \
+        /usr/local/bin/verify_report_runtime.sh --report-cache-v1 "$ROLE"
+}
+
 # Step 1: 检查/拉取镜像
 echo ""
 echo "[Step 1/3] Checking and pulling witty-ub image ..."
@@ -716,11 +722,19 @@ if [ -n "$SELECTED_IMAGE" ]; then
         docker pull "$SELECTED_IMAGE"
         log_ok "Pulled ${SELECTED_IMAGE} successfully"
     fi
+    if ! has_report_runtime "$SELECTED_IMAGE"; then
+        log_error "Image $SELECTED_IMAGE lacks the current $ROLE report runtime. Rebuild or pull the updated role image and retry with --image."
+        exit 1
+    fi
 else
     # 先看本地有没有可用的 witty-ub 镜像
     log_info "Checking local images for witty-ub ..."
     for image in "$LOCAL_ROLE_IMAGE" "$HARBOR_ROLE_IMAGE"; do
         if docker image inspect "$image" &>/dev/null; then
+            if ! has_report_runtime "$image"; then
+                log_warn "Skipping incompatible local $ROLE image: $image"
+                continue
+            fi
             log_ok "Found local image: ${image}"
             SELECTED_IMAGE="$image"
             break
@@ -733,6 +747,10 @@ else
         for image in "${WITTY_IMAGE_CANDIDATES[@]}"; do
             log_info "  Trying to pull ${image} ..."
             if docker pull "$image" &>/dev/null; then
+                if ! has_report_runtime "$image"; then
+                    log_warn "Skipping incompatible $ROLE image: $image"
+                    continue
+                fi
                 log_ok "Pulled ${image} successfully"
                 SELECTED_IMAGE="$image"
                 break
@@ -819,8 +837,11 @@ if [ "$ROLE" = "frontend" ]; then
     # frontend 也挂 witty-ub-logs：否则镜像声明的 VOLUME /var/log/witty-ub 会生成匿名卷，
     # 容器重建后日志丢失且残留孤儿卷（与文档"witty-ub-logs 通用"的描述保持一致）。
     ROLE_VOLUMES=(witty-ub-logs witty-ub-experience-data witty-ub-reports witty-ub-classifier-models "${OPENCODE_DATA_VOLUME}")
+    if [ "$TOPOLOGY" = split-local ]; then
+        ROLE_VOLUMES+=(witty-ub-uploads witty-ub-report-logs)
+    fi
 else
-    ROLE_VOLUMES=(witty-ub-data witty-ub-case witty-ub-logs witty-ub-uploads witty-ub-results witty-ub-reports witty-ub-builtin-reports witty-ub-classifier-models)
+    ROLE_VOLUMES=(witty-ub-data witty-ub-case witty-ub-logs witty-ub-uploads witty-ub-report-logs witty-ub-results witty-ub-reports witty-ub-builtin-reports witty-ub-classifier-models)
     if [ "$ROLE" = "all" ]; then
         ROLE_VOLUMES+=(witty-ub-experience-data "${OPENCODE_DATA_VOLUME}")
     fi
@@ -896,6 +917,29 @@ migrate_opencode_data_from_container() {
     log_ok "OpenCode session data migrated to ${OPENCODE_DATA_VOLUME}"
 }
 
+migrate_legacy_uploads() {
+    [ "$ROLE" != frontend ] || return 0
+    local legacy=/var/witty-ub/latency/latency/file/file_upload
+    local errors
+    errors="$(mktemp)"
+    # No trailing slash: docker cp must not follow the compatibility symlink.
+    # Preserve the stopped source container on copy, extraction or conflict errors.
+    if (set -o pipefail
+        docker cp "$1:$legacy" - 2>>"$errors" |
+            docker run --rm -i --network none \
+                -v witty-ub-uploads:/var/witty-ub/latency/file/file_upload \
+                --entrypoint python3 "$SELECTED_IMAGE" /usr/local/bin/migrate_uploads.py 2>>"$errors"
+    ); then
+        log_ok "Legacy uploads checked and migrated to witty-ub-uploads"
+    elif ! grep -Fqi "could not find the file $legacy in container" "$errors"; then
+        cat "$errors" >&2
+        rm -f "$errors"
+        log_error "Upload migration failed. Container $1 was kept. Resolve the error before retrying."
+        exit 1
+    fi
+    rm -f "$errors"
+}
+
 # 3.4 清理同名旧容器
 if docker ps -a --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
     log_warn "Container ${CONTAINER_NAME} already exists"
@@ -903,6 +947,7 @@ if docker ps -a --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
         log_info "Stopping running container ..."
         docker stop "${CONTAINER_NAME}"
     fi
+    migrate_legacy_uploads "${CONTAINER_NAME}"
     migrate_opencode_data_from_container "${CONTAINER_NAME}"
     log_info "Removing existing container ..."
     docker rm "${CONTAINER_NAME}"
@@ -1013,6 +1058,16 @@ if [ "$ROLE" != "frontend" ]; then
     log_info "PG secret mode enforced: ${PG_SECRET_FILE} (${PG_SECRET_MODE})"
 fi
 
+# Same-host Agents can read the upload volume directly. Remote Agents must
+# fetch by KB/log ID, even if a stale local volume happens to exist.
+REPORT_UPLOAD_ARGS=()
+if [ "$TOPOLOGY" = split-local ]; then
+    REPORT_UPLOAD_ARGS=(-v witty-ub-uploads:/var/witty-ub/latency/file/file_upload:ro
+                        -v witty-ub-report-logs:/var/witty-ub/report-logs:ro)
+elif [ "$TOPOLOGY" = split-remote ]; then
+    REPORT_UPLOAD_ARGS=(-e WITTY_REMOTE_UPLOADS=1)
+fi
+
 # 3.6 启动容器
 log_info "Starting container ${CONTAINER_NAME} (role: ${ROLE}) ..."
 
@@ -1026,6 +1081,7 @@ backend)
         -v witty-ub-case:/var/witty-ub/case \
         -v witty-ub-logs:/var/log/witty-ub \
         -v witty-ub-uploads:/var/witty-ub/latency/file/file_upload \
+        -v witty-ub-report-logs:/var/witty-ub/report-logs \
         -v witty-ub-results:/var/witty-ub/latency/file/file_parse_result \
         -v witty-ub-reports:/var/witty-ub/reports \
         -v witty-ub-classifier-models:/var/witty-ub/fault_classifier \
@@ -1062,6 +1118,7 @@ frontend)
         --restart unless-stopped \
         "${PORT_ARGS[@]}" \
         -v witty-ub-logs:/var/log/witty-ub \
+        "${REPORT_UPLOAD_ARGS[@]}" \
         -v "${OPENCODE_CONFIG_DIR}:/root/.config/opencode" \
         -v "${OPENCODE_DATA_VOLUME}:${OPENCODE_DATA_PATH}" \
         -v witty-ub-experience-data:/var/witty-ub/witty_ub_diagnostician/.opencode/skills/experience-skill/data \
@@ -1087,6 +1144,7 @@ frontend)
         -v witty-ub-case:/var/witty-ub/case \
         -v witty-ub-logs:/var/log/witty-ub \
         -v witty-ub-uploads:/var/witty-ub/latency/file/file_upload \
+        -v witty-ub-report-logs:/var/witty-ub/report-logs \
         -v witty-ub-results:/var/witty-ub/latency/file/file_parse_result \
         -v witty-ub-reports:/var/witty-ub/reports \
         -v witty-ub-classifier-models:/var/witty-ub/fault_classifier \

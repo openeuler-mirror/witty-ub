@@ -71,6 +71,14 @@ load_pg_secret() {
 
 load_pg_secret
 
+# Older database rows retain the doubled latency/ path. Alias only this
+# directory, including in a frontend with a read-only upload volume.
+legacy_uploads="${WITTY_DIR}/latency/latency/file/file_upload"
+if [ ! -e "$legacy_uploads" ] && [ ! -L "$legacy_uploads" ]; then
+    mkdir -p "$(dirname "$legacy_uploads")"
+    ln -s "${WITTY_DIR}/latency/file/file_upload" "$legacy_uploads"
+fi
+
 # ── 后端数据同步（all / backend 角色） ──────────────────────────────
 sync_backend_data() {
     # Refresh packaged rules on every start. Docker only initializes a named

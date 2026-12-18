@@ -2,12 +2,12 @@
 from contextlib import contextmanager
 import gzip
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from prepare_report import Evidence, list_files
 from report_trace_counts import report_scope
+from report_archives import sources
 
 
 def select_sources(files, scope):
@@ -71,18 +71,27 @@ def resolve_logs(payload, directory, explicit, api_base, trace_ids):
         return
     rows = _lookup(directory, scope, api_base)
     audit = {"source": "asset", "log_ids": [r["id"] for r in rows]}
-    paths = []
-    for row in rows:
-        path = Path(row.get("file_path") or "")
-        if not path.is_absolute() or not path.exists() or path.resolve() == Path("/") or not os.access(path, os.R_OK):
-            raise ValueError(f"日志 {row['id']} 的本地路径不可读，请提供 --log-dir")
-        paths.append(path.resolve())
-    paths = sorted(set(paths))
+    with TemporaryDirectory() as tmp:
+        paths, prepared = sources(rows, scope["kb_id"], api_base, Path(tmp))
+        with _scoped_logs(paths, scope, trace_ids, prepared) as logs:
+            yield logs, audit
+
+
+@contextmanager
+def _scoped_logs(paths, scope, trace_ids, prepared):
     scoped = any(scope.get(k) for k in ("operation", "start_time", "end_time"))
-    if len(paths) == 1 and paths[0].is_dir() and not scoped:
+    # A nonstandard foo.log can coexist with foo.log_split_{access,runtime}.log.
+    # Keep the complete original once, including lines outside the split formats.
+    duplicates = set()
+    for path in prepared:
+        for derived in path.rglob("*.log_split_*.log"):
+            if derived.name.endswith((".log_split_access.log", ".log_split_runtime.log")):
+                if derived.with_name(derived.name.rsplit("_split_", 1)[0]).is_file():
+                    duplicates.add(derived)
+    if len(paths) == 1 and paths[0].is_dir() and not scoped and not duplicates:
         if not any(f.is_file() and f.name.endswith((".log", ".log.gz")) for f in paths[0].rglob("*")):
             raise ValueError("原始目录内未找到 .log 或 .log.gz 文件")
-        yield paths[0], audit
+        yield paths[0]
         return
     # Never broaden a multi-upload query to the common parent of the selected sources.
     with TemporaryDirectory() as tmp:
@@ -90,7 +99,7 @@ def resolve_logs(payload, directory, explicit, api_base, trace_ids):
         seen = set()
         for index, path in enumerate(paths):
             for f in path.rglob("*") if path.is_dir() else [path]:
-                if not f.is_file() or not f.name.endswith((".log", ".log.gz")) or f.resolve() in seen:
+                if f in duplicates or not f.is_file() or not f.name.endswith((".log", ".log.gz")) or f.resolve() in seen:
                     continue
                 seen.add(f.resolve())
                 target = root / str(index) / (f.relative_to(path) if path.is_dir() else f.name)
@@ -101,4 +110,4 @@ def resolve_logs(payload, directory, explicit, api_base, trace_ids):
                     target.symlink_to(f)
         if not seen:
             raise ValueError("未找到原始日志，压缩包请提供解压后的 --log-dir")
-        yield root, audit
+        yield root

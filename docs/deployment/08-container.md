@@ -94,6 +94,7 @@ services:
       - witty-ub-opencode-data:/root/.local/share/opencode  # 会话历史与知识库关联
       - witty-ub-experience-data:/var/witty-ub/witty_ub_diagnostician/.opencode/skills/experience-skill/data
     environment:
+      - WITTY_REMOTE_UPLOADS=1
       - WITTY_BACKEND_URL=http://<后端机器IP>:9772
     networks:
       - witty-ub-network
@@ -110,6 +111,7 @@ services:
     volumes:
       - witty-ub-data:/var/witty-ub/data
       - witty-ub-uploads:/var/witty-ub/latency/file/file_upload
+      - witty-ub-report-logs:/var/witty-ub/report-logs
       - witty-ub-results:/var/witty-ub/latency/file/file_parse_result
     secrets:
       - pg_password
@@ -132,6 +134,7 @@ secrets:
 docker network create witty-ub-network
 docker volume create witty-ub-data
 docker volume create witty-ub-uploads
+docker volume create witty-ub-report-logs
 docker volume create witty-ub-results
 
 docker run -d \
@@ -140,6 +143,7 @@ docker run -d \
   -p 9772:9772 \
   -v witty-ub-data:/var/witty-ub/data \
   -v witty-ub-uploads:/var/witty-ub/latency/file/file_upload \
+  -v witty-ub-report-logs:/var/witty-ub/report-logs \
   -v witty-ub-results:/var/witty-ub/latency/file/file_parse_result \
   -v /etc/witty-ub/pg.passwd:/run/secrets/pg_password:ro \
   -e PYTHONPATH=/var/witty-ub \
@@ -161,6 +165,7 @@ docker run -d \
   -v ~/.config/opencode:/root/.config/opencode \
   -v witty-ub-opencode-data:/root/.local/share/opencode \
   -v witty-ub-experience-data:/var/witty-ub/witty_ub_diagnostician/.opencode/skills/experience-skill/data \
+  -e WITTY_REMOTE_UPLOADS=1 \
   -e WITTY_BACKEND_URL=http://<后端机器IP>:9772 \
   witty-ub:frontend
 ```
@@ -204,6 +209,7 @@ services:
       - witty-ub-data:/var/witty-ub/data
       - witty-ub-logs:/var/log/witty-ub
       - witty-ub-uploads:/var/witty-ub/latency/file/file_upload
+      - witty-ub-report-logs:/var/witty-ub/report-logs
       - witty-ub-results:/var/witty-ub/latency/file/file_parse_result
       - ~/.config/opencode:/root/.config/opencode
       - witty-ub-opencode-data:/root/.local/share/opencode
@@ -229,6 +235,7 @@ volumes:
   witty-ub-data:
   witty-ub-logs:
   witty-ub-uploads:
+  witty-ub-report-logs:
   witty-ub-results:
   witty-ub-opencode-data:
 
@@ -254,6 +261,7 @@ docker network create witty-ub-network
 docker volume create witty-ub-data
 docker volume create witty-ub-logs
 docker volume create witty-ub-uploads
+docker volume create witty-ub-report-logs
 docker volume create witty-ub-results
 docker volume create witty-ub-opencode-data
 
@@ -265,6 +273,7 @@ docker run -d \
   -v witty-ub-data:/var/witty-ub/data \
   -v witty-ub-logs:/var/log/witty-ub \
   -v witty-ub-uploads:/var/witty-ub/latency/file/file_upload \
+  -v witty-ub-report-logs:/var/witty-ub/report-logs \
   -v witty-ub-results:/var/witty-ub/latency/file/file_parse_result \
   -v ~/.config/opencode:/root/.config/opencode \
   -v witty-ub-opencode-data:/root/.local/share/opencode \
@@ -335,6 +344,7 @@ docker run -d \
 | ------ | --------- | ------ | ------ |
 | `witty-ub-data` | `/var/witty-ub/data` | backend | 故障模式、KVCache |
 | `witty-ub-uploads` | `/var/witty-ub/latency/file/file_upload` | backend | 上传文件 |
+| `witty-ub-report-logs` | `/var/witty-ub/report-logs` | all / backend 写入，同机 frontend 只读 | KVCache 上传归档的解压和拆分结果，随日志或知识库删除 |
 | `witty-ub-results` | `/var/witty-ub/latency/file/file_parse_result` | backend | 解析结果 |
 | `~/.config/opencode` | `/root/.config/opencode` | frontend | LLM key 等配置 |
 | `witty-ub-experience-data` | `.../experience-skill/data` | frontend | Agent 经验库（experience.db） |
