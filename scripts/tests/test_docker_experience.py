@@ -284,6 +284,8 @@ docker() { echo "docker $*" >> "$CALLS"; }
                     self.assertNotIn("witty-ub-opencode-data", calls)
                 if role in ("all", "backend"):
                     self.assertIn("--health-cmd=/healthcheck.sh", calls)
+                    self.assertIn("docker volume create witty-ub-report-logs", calls)
+                    self.assertIn("-v witty-ub-report-logs:/var/witty-ub/report-logs ", calls)
 
     def test_experimental_publish_context_includes_current_lifecycle_scripts(self):
         # Execute the actual packager; the Docker double validates its build context.
@@ -296,6 +298,10 @@ if [ "$1 $2" = "buildx build" ]; then
     context="${!#}"
     cmp "$context/docker/entrypoint.sh" "$EXPECTED_ROOT/docker/entrypoint.sh"
     cmp "$context/docker/healthcheck.sh" "$EXPECTED_ROOT/docker/healthcheck.sh"
+    cmp "$context/docker/verify_report_runtime.sh" "$EXPECTED_ROOT/docker/verify_report_runtime.sh"
+    test -s "$context/agent/skills/diagnostic-report-generation/scripts/report_archives.py"
+    test -s "$context/agent/skills/experience-skill/search.sh"
+    test ! -d "$context/agent/skills/experience-skill/data"
     test -f "$context/dist/index.html"
     grep -q 'root /var/witty-ub/web-exp;' "$context/nginx.conf.template"
     echo validated >> "$CALLS"

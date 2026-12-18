@@ -103,6 +103,10 @@ COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/healthcheck.sh /healthcheck.sh
 RUN chmod +x /entrypoint.sh /healthcheck.sh
 
+COPY docker/verify_report_runtime.sh /usr/local/bin/verify_report_runtime.sh
+COPY docker/migrate_uploads.py /usr/local/bin/migrate_uploads.py
+RUN bash /usr/local/bin/verify_report_runtime.sh backend
+
 ENV WITTY_ROLE=backend
 
 EXPOSE 9772
@@ -153,6 +157,9 @@ COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/healthcheck.sh /healthcheck.sh
 COPY docker/migrate_opencode_sessions.py /usr/local/bin/migrate_opencode_sessions.py
 RUN chmod +x /entrypoint.sh /healthcheck.sh /usr/local/bin/migrate_opencode_sessions.py
+
+COPY docker/verify_report_runtime.sh /usr/local/bin/verify_report_runtime.sh
+RUN bash /usr/local/bin/verify_report_runtime.sh frontend
 
 ENV WITTY_ROLE=frontend
 
@@ -266,6 +273,10 @@ COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/healthcheck.sh /healthcheck.sh
 COPY docker/migrate_opencode_sessions.py /usr/local/bin/migrate_opencode_sessions.py
 RUN chmod +x /entrypoint.sh /healthcheck.sh /usr/local/bin/migrate_opencode_sessions.py
+
+COPY docker/verify_report_runtime.sh /usr/local/bin/verify_report_runtime.sh
+COPY docker/migrate_uploads.py /usr/local/bin/migrate_uploads.py
+RUN bash /usr/local/bin/verify_report_runtime.sh all
 
 # Expose ports
 # 8080: Web UI (nginx)

@@ -10,6 +10,16 @@
 #   frontend  前端角色（witty-ub-web 子包 + OpenCode）
 # ============================================
 
+# Keep the report assets and their Python entry points in sync with the Agent,
+# even when a compatible backend RPM predates the report changes.
+FROM scratch AS report-runtime
+COPY witty_ub_diagnostician/skills/diagnostic-report-generation/ /usr/share/witty-ub/report-renderer/
+COPY witty_ub_diagnostician/skills/case-matching/scripts/ /var/witty-ub/classifier-runtime/scripts/
+COPY src/plugins/latency/database/managers/log_failure_event.py /var/witty-ub/latency/database/managers/
+COPY src/plugins/latency/services/log_file.py /var/witty-ub/latency/services/
+COPY src/plugins/latency/routers/case_library.py /var/witty-ub/latency/routers/
+COPY src/plugins/latency/task/deletion.py src/plugins/latency/task/report_cache.py src/plugins/latency/task/task_handler.py src/plugins/latency/task/log_preprocessor.py /var/witty-ub/latency/task/
+
 # ---------- shared: RPM repo ----------
 FROM openeuler/openeuler:24.03-lts-sp4 AS repo
 
@@ -44,6 +54,7 @@ RUN yum install -y witty-ub-backend && \
     yum clean all && \
     rm -rf /var/cache/yum
 
+COPY --from=report-runtime / /
 RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/classifier-runtime/assets/default_label_policy/manifest.json && \
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
     'import default_matching; print(default_matching.verify_packaged_assets())' && \
@@ -62,6 +73,10 @@ COPY case/ /usr/share/witty-ub/case/
 COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/healthcheck.sh /healthcheck.sh
 RUN chmod +x /entrypoint.sh /healthcheck.sh
+
+COPY docker/verify_report_runtime.sh /usr/local/bin/verify_report_runtime.sh
+COPY docker/migrate_uploads.py /usr/local/bin/migrate_uploads.py
+RUN bash /usr/local/bin/verify_report_runtime.sh backend
 
 ENV WITTY_ROLE=backend
 ENV PYTHONPATH=/var/witty-ub
@@ -127,6 +142,9 @@ COPY docker/healthcheck.sh /healthcheck.sh
 COPY docker/migrate_opencode_sessions.py /usr/local/bin/migrate_opencode_sessions.py
 RUN chmod +x /entrypoint.sh /healthcheck.sh /usr/local/bin/migrate_opencode_sessions.py
 
+COPY docker/verify_report_runtime.sh /usr/local/bin/verify_report_runtime.sh
+RUN bash /usr/local/bin/verify_report_runtime.sh frontend
+
 ENV WITTY_ROLE=frontend
 
 EXPOSE 8080 4096
@@ -152,6 +170,7 @@ RUN yum install -y witty-ub gettext nodejs npm python3-jinja2 curl libstdc++ && 
     rm -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/report_observations.json.gz
 
 # Create additional directories if not created by RPM
+COPY --from=report-runtime / /
 RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/classifier-runtime/assets/default_label_policy/manifest.json && \
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/var/witty-ub/classifier-runtime/scripts python3 -S -c \
     'import default_matching; print(default_matching.verify_packaged_assets())' && \
@@ -182,6 +201,10 @@ COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/healthcheck.sh /healthcheck.sh
 COPY docker/migrate_opencode_sessions.py /usr/local/bin/migrate_opencode_sessions.py
 RUN chmod +x /entrypoint.sh /healthcheck.sh /usr/local/bin/migrate_opencode_sessions.py
+
+COPY docker/verify_report_runtime.sh /usr/local/bin/verify_report_runtime.sh
+COPY docker/migrate_uploads.py /usr/local/bin/migrate_uploads.py
+RUN bash /usr/local/bin/verify_report_runtime.sh all
 
 ENV WITTY_ROLE=all
 ENV PYTHONPATH=/var/witty-ub

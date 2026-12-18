@@ -6,7 +6,7 @@
 #
 # 设计要点（详见 docs/deployment/09-experimental-frontend.md）：
 #   * 后端与既有前端镜像只从 release tag 构建，本脚本不碰它们；
-#   * exp 镜像 = 当前 release 前端镜像 + 当日 exp 前端静态产物 + 当前服务启动脚本；
+#   * exp 镜像 = 当前 release 前端镜像 + 当日 exp 前端静态产物 + 当前 Agent 与服务启动脚本；
 #   * exp 版本用日期管理：frontend-exp-<YYYYMMDD>（不可变）+ frontend-exp（移动标签）；
 #   * 载荷内写入 BUILD_INFO（base_release / source_commit / build_date），便于追溯与回滚。
 #
@@ -89,8 +89,8 @@ resolve_base_release() {
 
 require_tools() {
     command -v docker >/dev/null 2>&1 || die "docker 未安装"
-    docker buildx version >/dev/null 2>&1 || die "docker buildx 不可用"
     if [ "${PUSH}" = "1" ]; then
+        docker buildx version >/dev/null 2>&1 || die "docker buildx 不可用"
         docker buildx inspect "${BUILDER}" >/dev/null 2>&1 ||
             die "buildx builder '${BUILDER}' 不存在：docker buildx create --name ${BUILDER} --driver docker-container --use"
     fi
@@ -138,6 +138,15 @@ main() {
     cp -R "${web_dir}/dist/." "${CTX_DIR}/dist/"
     mkdir -p "${CTX_DIR}/docker"
     cp "${ROOT}/docker/entrypoint.sh" "${ROOT}/docker/healthcheck.sh" "${CTX_DIR}/docker/"
+    cp "${ROOT}/docker/verify_report_runtime.sh" "${CTX_DIR}/docker/"
+    # Keep the release image's compiled tokenizer, venv and experience data.
+    # Only overlay the Agent, diagnostic skills and experience CLI source.
+    mkdir -p "${CTX_DIR}/agent"
+    tar -C "${ROOT}/witty_ub_diagnostician" --exclude=__pycache__ --exclude='*.pyc' \
+        --exclude=.venv --exclude=simple-src --exclude=libsimple --exclude='*.db*' \
+        -cf - agents opencode.json skills/{brpc-diagnosis,case-matching,diagnostic-report-generation,failure-code-analysis,latency-analysis} \
+        skills/experience-skill/{SKILL.md,references,search.sh,scripts/src} |
+        tar -C "${CTX_DIR}/agent" -xf -
     # 镜像内 nginx 沿用 release 前端容器的运行路径（/run/witty-ub-web、/var/log/witty-ub-web，
     # 由 docker/entrypoint.sh 创建），只把静态根指向 exp 产物目录。
     sed 's|root /var/witty-ub/web;|root /var/witty-ub/web-exp;|' \
@@ -155,15 +164,17 @@ main() {
         echo "build_kind=nightly"
     } >"${CTX_DIR}/dist/BUILD_INFO"
 
-    local -a extra=()
+    local -a build=(docker buildx build --builder "${BUILDER}")
     if [ "${PUSH}" = "1" ]; then
-        extra+=(--push)
+        build+=(--push)
+    elif docker buildx version >/dev/null 2>&1; then
+        build+=(--load)
     else
-        extra+=(--load)
+        build=(docker build)
     fi
 
     log "构建 overlay 镜像（${PLATFORMS}）"
-    docker buildx build --builder "${BUILDER}" "${extra[@]}" \
+    "${build[@]}" \
         --platform "${PLATFORMS}" \
         --build-arg "BASE_IMAGE=${base_image}" \
         --build-arg "EXP_VERSION=${exp_version}" \
