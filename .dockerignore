@@ -75,3 +75,5 @@ src/plugins/latency/deploy/Dockerfile-base
 
 # Other
 *.log
+src/plugins/latency/file/
+src/plugins/latency/latency/file/

@@ -136,9 +136,9 @@ RAG Core 的模型与数据库段由 `deploy_rag.sh` 在部署时按环境变量
 脚本自动完成以下步骤（按 `--role` 分角色，默认 all）：
 
 1. **拉取镜像**：优先使用本地镜像，否则从 `hub-harbor.oepkgs.net/neocopilot/witty-ub:<角色tag>` 拉取
-2. **验证镜像**：检查镜像完整性（frontend 校验 Nginx/Web/Agent 资产，其余校验 BRPC 工具与数据）
+2. **验证镜像**：按角色检查报告脚本、分类规则、标签字典、经验检索、上传路径及下载接口，再校验 Web 或 BRPC 资产
 3. **创建网络**：复用已有的 Docker 网络
-4. **创建数据卷**：all/backend 建 `witty-ub-data/case/uploads/results`，all/frontend 建 `witty-ub-experience-data` 与 `witty-ub-opencode-data`；所有角色挂载 `witty-ub-logs/reports`
+4. **创建数据卷**：all/backend 建 `witty-ub-data/case/uploads/report-logs/results`，all/frontend 建 `witty-ub-experience-data` 与 `witty-ub-opencode-data`；所有角色挂载 `witty-ub-logs/reports`
 5. **配置 OpenCode**：all/frontend 准备 OpenCode 配置目录，并挂载保存会话历史的 `witty-ub-opencode-data` 卷
 6. **自动检测 PG**：all/backend 检测 PostgreSQL 部署方式，自动配置连接参数；frontend 不连数据库
 7. **启动容器**：容器名分别为 `<名称>`、`<名称>-backend`、`<名称>-frontend`；backend 暴露 9772，frontend 暴露 32413 并按 `WITTY_BACKEND_URL` 反代后端
@@ -147,6 +147,31 @@ RAG Core 的模型与数据库段由 `deploy_rag.sh` 在部署时按环境变量
 启用现象索引时，`all` 和 `backend` 容器每次启动或重启都会先等待 RAG REST 服务，最多 30 秒。
 RAG 就绪后立即启动应用；超时则记录警告并继续启动，结构化检索、普通诊断和页面服务不受
 RAG 故障影响。现象索引任务会周期性重试，RAG 恢复后继续处理。
+
+### KVCache 报告取证和升级
+
+分离部署先升级 backend，再升级 frontend。脚本会跳过缺少新版报告能力的本地候选镜像。
+通过 `--image` 或 `WITTY_IMAGE` 指定的镜像校验失败时，脚本在停止已有容器前退出。
+可在部署前独立运行校验，将 `all` 换成对应角色即可。
+
+```bash
+docker run --rm --network none --entrypoint /bin/bash witty-ub:latest /usr/local/bin/verify_report_runtime.sh all
+```
+
+- 上传和远程下载的归档保存在 `witty-ub-uploads` 卷的 `/var/witty-ub/latency/file/file_upload`。
+  首次用脚本升级同名容器时，先停旧容器，再把旧路径 `/var/witty-ub/latency/latency/file/file_upload`
+  下的文件迁移到卷内。相同内容可重试。发生冲突或复制失败时保留旧容器并中止，核对并备份冲突文件后重试。
+  新容器用符号链接兼容数据库里的旧路径。升级前不要删除旧容器。Compose 自行重建时不会执行脚本迁移。
+- 后端将 KVCache 上传归档的解压、拆分结果持久化到 `witty-ub-report-logs` 卷，
+  容器路径为 `/var/witty-ub/report-logs/<日志 ID>/logs`。解析和报告共用同一次预处理。
+  升级前已上传的归档在第一次生成报告时按需重建。请按解压和拆分后的体积预留空间，
+  删除日志或知识库会一并删除对应结果。容器重建时保留两个卷。
+- 同机分离的 frontend 只读挂载上传卷和预处理卷。跨机前端向后端校验知识库和日志 ID，
+  流式接收处理后的 `.log` 和 `.log.gz`，临时副本随本次分类结束清理。
+  仅在受信网络内访问后端，跨不可信网络时使用 HTTPS。后端和前端请配套升级。
+- 通过本机路径登记的外部日志目录不开放远程下载。分离部署请用 `WITTY_EXTRA_MOUNTS`
+  将同一份日志只读挂载到两端相同的容器路径。跨机时使用共享存储，或上传 ZIP。
+  离线取证可用 `--log-dir` 指定已解压的现场目录。
 
 ### experience-skill Web 服务
 
@@ -238,7 +263,7 @@ WITTY_NETWORK_FALLBACK="prompt"         # 自检失败回退：prompt（提示�
 | | | 2 | `witty-ub:frontend` |
 | `deploy_pg.sh` | - | 1 | `quay.io/sclorg/postgresql-15-c9s:latest` |
 
-> 脚本优先使用本地已有镜像，本地没有时按顺序拉取，拉取失败自动回退到下一个。
+> 脚本优先使用本地可用镜像（短名称优先），本地无兼容镜像时按表中顺序拉取，失败自动回退到下一个。
 
 ### openGauss RAG 镜像选择
 

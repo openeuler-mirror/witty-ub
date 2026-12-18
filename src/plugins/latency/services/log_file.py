@@ -19,7 +19,7 @@ from latency.database.managers.brpc_diagnosis import BrpcDiagnosisPGManager
 from latency.database.managers.brpc_profiling_result import BrpcProfilingResultPGManager
 from latency.schemas.log import LogFileModel
 from latency.services.resource_id import ResourceIdService
-from latency.ENUM.general import DiagnosisConfigLogType, FilePath
+from latency.ENUM.general import DiagnosisConfigLogType
 from latency.ENUM.general import SourceType
 from latency.schemas.request import (
     ParseConfig,
@@ -389,10 +389,8 @@ class LogFileService:
                 logger.warning("failed to get UBSocket diagnosis hit count: %s", exc)
 
     @staticmethod
-    @staticmethod
     def get_upload_path(*paths: str) -> str:
-        latency_dir = os.path.dirname(os.path.dirname(__file__))
-        full_path = os.path.join(latency_dir, FilePath.FILE_UPLOAD_PATH.value, *paths)
+        full_path = os.path.join(default_upload_root(), *paths)
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
         return full_path
 

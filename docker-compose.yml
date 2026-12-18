@@ -70,6 +70,7 @@ services:
       - witty-ub-logs:/var/log/witty-ub
       # Optional: Mount uploaded files
       - witty-ub-uploads:/var/witty-ub/latency/file/file_upload
+      - witty-ub-report-logs:/var/witty-ub/report-logs
       - witty-ub-results:/var/witty-ub/latency/file/file_parse_result
       # 诊断报告（agent 生成，前端「诊断报告」列表读取）
       - witty-ub-reports:/var/witty-ub/reports
@@ -126,6 +127,7 @@ services:
       - witty-ub-data:/var/witty-ub/data
       - witty-ub-logs:/var/log/witty-ub
       - witty-ub-uploads:/var/witty-ub/latency/file/file_upload
+      - witty-ub-report-logs:/var/witty-ub/report-logs
       - witty-ub-results:/var/witty-ub/latency/file/file_parse_result
       # 诊断报告：后端读卷提供 /diagnostic_report 列表与报告下发
       - witty-ub-reports:/var/witty-ub/reports
@@ -168,6 +170,8 @@ services:
     ports:
       - "32413:8080" # Web UI (Nginx + 反代远端后端/本机 OpenCode)
     volumes:
+      - witty-ub-uploads:/var/witty-ub/latency/file/file_upload:ro
+      - witty-ub-report-logs:/var/witty-ub/report-logs:ro
       # OpenCode 配置、会话数据与经验库留在前端节点
       - ~/.config/opencode:/root/.config/opencode
       - witty-ub-opencode-data:/root/.local/share/opencode
@@ -203,6 +207,9 @@ volumes:
   witty-ub-uploads:
     driver: local
     name: witty-ub-uploads
+  witty-ub-report-logs:
+    driver: local
+    name: witty-ub-report-logs
   witty-ub-results:
     driver: local
     name: witty-ub-results

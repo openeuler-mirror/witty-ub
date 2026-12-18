@@ -169,6 +169,7 @@ RPM 单机部署：Nginx 8080、FastAPI 9772、OpenCode 4096、PostgreSQL 5432�
 | `witty-ub-data` | 命名卷 | `/var/witty-ub/data` | 故障模式数据、KVCache、拓扑数据 |
 | `witty-ub-logs` | 命名卷 | `/var/log/witty-ub` | 应用日志 |
 | `witty-ub-uploads` | 命名卷 | `/var/witty-ub/latency/file/file_upload` | 上传的日志文件 |
+| `witty-ub-report-logs` | 命名卷 | `/var/witty-ub/report-logs` | 后端解压、拆分后的 KVCache 上传日志，同机前端只读挂载 |
 | `witty-ub-results` | 命名卷 | `/var/witty-ub/latency/file/file_parse_result` | 解析结果 |
 | `witty-ub-experience-data` | 命名卷 | `…/skills/experience-skill/data` | Agent 经验库 `experience.db` |
 | `witty-ub-opencode-data` | 命名卷 | `/root/.local/share/opencode` | OpenCode 会话历史、登录凭据、会话与知识库关联（`opencode.db`） |
