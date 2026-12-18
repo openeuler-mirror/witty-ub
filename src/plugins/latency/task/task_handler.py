@@ -19,6 +19,7 @@ from latency.task.log_preprocessor import (
     needs_preprocess,
     preprocess_log_dir,
 )
+from latency.task.report_cache import managed_archive, prepare_upload
 from latency.task.process_handle import ProcessHandler
 from latency.task.worker.base import BaseWorker
 
@@ -282,13 +283,12 @@ class TaskHandler:
             if TaskHandler._is_deleting(task):
                 cancel_event.set()
             loop = asyncio.get_running_loop()
-            future = loop.run_in_executor(
-                _executor,
-                _run_preprocess_with_cancel,
-                log_file.file_path,
-                output_dir,
-                cancel_event,
-            )
+            if managed_archive(log_file) is not None:
+                future = loop.run_in_executor(_executor, prepare_upload, log_file, cancel_event)
+            else:
+                future = loop.run_in_executor(
+                    _executor, _run_preprocess_with_cancel, log_file.file_path, output_dir, cancel_event
+                )
             TaskHandler._preprocess_inflight[log_file.id] = future
             try:
                 result = await future

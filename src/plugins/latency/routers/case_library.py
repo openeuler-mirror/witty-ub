@@ -1,3 +1,4 @@
+import asyncio
 import os
 import json
 import uuid
@@ -8,10 +9,10 @@ from datetime import datetime
 from urllib.parse import quote
 
 from fastapi import APIRouter, UploadFile, File, Form, Query
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from latency.common.id_validation import ResourceIdPath
+from latency.common.id_validation import ResourceIdPath, ResourceIdQuery
 from latency.services.case_service import CaseServiceManager, CASE_DIR
 from latency.services.phenomenon_index import PhenomenonIndexService
 
@@ -168,22 +169,24 @@ async def download_attachment(case_id: str):
 
 
 @router.get("/log_file/{log_file_id}")
-async def download_log_file(log_file_id: str):
-    """下载案例关联的原始日志文件。"""
-    from latency.ENUM.general import FilePath
+async def download_log_file(log_file_id: ResourceIdPath, kb_id: ResourceIdQuery | None = None):
+    """报告取证传 kb_id 核对绑定。只允许下载上传目录中按 ID 命名的归档。"""
+    from latency.database.managers.log_file import LogFilePGManager
+    from latency.ENUM.general import DiagnosisConfigLogType
+    from latency.task.deletion import default_upload_root
+    from latency.task.log_preprocessor import ARCHIVE_EXTENSIONS
 
-    log_upload_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "file", "file_upload"
-    )
-    candidates = [
-        os.path.join(log_upload_dir, f"{log_file_id}.zip"),
-        os.path.join(log_upload_dir, f"{log_file_id}.tar.gz"),
-        os.path.join(log_upload_dir, f"{log_file_id}.tgz"),
-        os.path.join(log_upload_dir, f"{log_file_id}.rar"),
-    ]
+    root = Path(default_upload_root())
+    candidates = [root / f"{log_file_id}{ext}" for ext in ARCHIVE_EXTENSIONS]
+    if kb_id is not None:
+        row = await LogFilePGManager.get_log_file_by_log_file_id(log_file_id)
+        if (not row or not row.existed_status or row.kb_id != kb_id
+                or row.log_type != DiagnosisConfigLogType.KVCACHE):
+            candidates = []
+        else:
+            candidates = [p for p in candidates if p.resolve() == Path(row.file_path).resolve()]
     for candidate in candidates:
-        if os.path.exists(candidate):
+        if candidate.is_file() and not candidate.is_symlink():
             return FileResponse(
                 path=candidate,
                 filename=os.path.basename(candidate),
@@ -194,6 +197,30 @@ async def download_log_file(log_file_id: str):
         status_code=404,
         content={"code": 404, "message": f"日志文件 {log_file_id} 不存在"},
     )
+
+
+@router.get("/report_logs/{log_file_id}")
+async def report_logs(log_file_id: ResourceIdPath, kb_id: ResourceIdQuery, local: bool = False):
+    """Validate binding before serving the shared directory or a remote stream."""
+    from latency.database.managers.log_file import LogFilePGManager
+    from latency.task.report_cache import managed_archive, prepare_upload, stream_logs
+
+    row = await LogFilePGManager.get_log_file_by_log_file_id(log_file_id)
+    if (not row or not row.existed_status or row.kb_id != kb_id
+            or row.id != log_file_id or managed_archive(row) is None):
+        return JSONResponse(status_code=404, content={"message": "上传日志不存在或未绑定"})
+    try:
+        if row.file_size and Path(row.file_path).stat().st_size != row.file_size:
+            return JSONResponse(status_code=409, content={"message": "原始归档大小已变化，请重新取证"})
+        result = await asyncio.to_thread(prepare_upload, row)
+        logs = Path(result.output_dir)
+        if not result.reused and not result.extracted_count:
+            return JSONResponse(status_code=422, content={"message": "未能提取归档日志"})
+        if local:
+            return {"revision": (logs.parent / "revision").read_text()}
+        return StreamingResponse(stream_logs(logs), media_type="application/gzip")
+    except FileNotFoundError:
+        return JSONResponse(status_code=404, content={"message": "日志已删除"})
 
 
 @router.delete("/type/{root_cause_type}")

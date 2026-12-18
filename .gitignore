@@ -59,4 +59,4 @@ docs/design/_render_test.html
 
 # 上传文件目录（运行时数据，不入库）
 src/plugins/latency/latency/file/
-
+src/plugins/latency/file/file_upload/

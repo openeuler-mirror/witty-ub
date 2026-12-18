@@ -652,6 +652,8 @@ def test_list_trace_failure_event_result_normalizes_host_names(monkeypatch):
         "list_trace_failure_events",
         AsyncMock(return_value=(1, [event])),
     )
+    monkeypatch.setattr(LogFailureEventPGManager, "_log_ids_for_kb_id", AsyncMock(return_value=["log-1"]))
+    monkeypatch.setattr(failure_event_module.PodRolePGManager, "list_pod_roles_by_trace_ids", AsyncMock(return_value=[]))
     req = ListTraceFailureEventResultRequest(kb_id="kb-1")
     msg = run(LogFailureEventResultService.list_trace_failure_event_result(req))
     assert msg.total == 1
@@ -1179,7 +1181,7 @@ def test_init_failure_mode_knowledge_reads_data_files(monkeypatch, tmp_path):
 
 
 def test_init_failure_mode_knowledge_missing_files(monkeypatch, tmp_path):
-    monkeypatch.delenv("WITTY_DIR", raising=False)
+    monkeypatch.setenv("WITTY_DIR", str(tmp_path))
     add_status = AsyncMock()
     add_modes = AsyncMock()
     monkeypatch.setattr(
@@ -1190,7 +1192,7 @@ def test_init_failure_mode_knowledge_missing_files(monkeypatch, tmp_path):
     )
 
     modes = run(FailureModeKnowledge.init_failure_mode_knowledge())
-    # 所有数据文件均不存在（默认 /var/witty-ub 下无数据），仅剩未知故障兜底
+    # 临时目录内无数据文件，仅剩未知故障兜底
     assert [m.id for m in modes] == ["kvcache_failure_unknown"]
     add_status.assert_not_awaited()
     saved = add_modes.await_args.args[0]

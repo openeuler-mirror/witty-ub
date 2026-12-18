@@ -1,6 +1,7 @@
 """Filesystem cleanup used after the task deletion fence has drained writers."""
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import shutil
@@ -10,13 +11,15 @@ from pathlib import Path
 
 from latency.ENUM.general import FilePath
 from latency.task.log_preprocessor import default_preprocess_dir
+from latency.task.report_cache import cache_dir
 
 logger = logging.getLogger(__name__)
 
 
 def default_upload_root() -> str:
-    latency_dir = os.path.dirname(os.path.dirname(__file__))
-    return os.path.join(latency_dir, FilePath.FILE_UPLOAD_PATH.value)
+    # FilePath already includes latency/. All upload, download and cleanup
+    # operations must agree with the Docker volume, including after an upgrade.
+    return str(Path(__file__).resolve().parents[2] / FilePath.FILE_UPLOAD_PATH.value)
 
 
 def _make_writable_and_retry(function, path, _exc_info) -> None:
@@ -64,18 +67,26 @@ def cleanup_log_artifacts(
 ) -> None:
     """Delete every application-owned temporary/source artifact for one log."""
     log_id = log_file.id
-    cleanup_log_temp_dirs(log_id, witty_dir=witty_dir)
-
     source_path = str(getattr(log_file, "file_path", "") or "")
     if is_owned_upload(source_path, upload_root):
+        # A first report on a legacy asset may still be preparing its cache.
+        # Unlink under the same lock so a queued reader cannot republish it.
+        if os.path.isfile(source_path):
+            with open(source_path, "rb") as archive:
+                fcntl.flock(archive, fcntl.LOCK_EX)
+                cleanup_log_temp_dirs(log_id, witty_dir=witty_dir)
+                remove_path_strict(source_path)
+            logger.info("删除日志级联文件: %s", source_path)
+            return
         remove_path_strict(source_path)
-        logger.info("删除日志级联文件: %s", source_path)
+    cleanup_log_temp_dirs(log_id, witty_dir=witty_dir)
 
 
 def cleanup_log_temp_dirs(log_id: str, *, witty_dir: str) -> None:
     """Delete temp directories even if the owning log row is already gone."""
     targets = [
         default_preprocess_dir(log_id),
+        cache_dir(log_id, witty_dir),
         os.path.join(witty_dir, "log_" + log_id[:8]),
     ]
     for target in targets:
