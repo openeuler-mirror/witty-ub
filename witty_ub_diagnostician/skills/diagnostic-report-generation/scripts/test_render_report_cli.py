@@ -93,6 +93,7 @@ class RenderReportCliTest(unittest.TestCase):
         html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
         self.assertIn('<div class="hero-summary-text">两个节点分别出现故障</div>', html)
         self.assertIn('<div class="conclusion-text">两个节点分别出现故障</div>', html)
+        self.assertRegex(html, r'影响范围</div>\s*<div class="hero-metric-value">—</div>')
 
     def test_incomplete_preview_marks_missing_summary_and_conclusion(self):
         data = report_data()
@@ -383,7 +384,11 @@ class RenderReportCliTest(unittest.TestCase):
         for fault in sidecar["faults"]:
             self.assertNotIn("first_level_label", fault["conclusion"])
             self.assertNotIn("second_level_label", fault["conclusion"])
-        self.assertEqual(html.count(impact), 2)
+        self.assertEqual(html.count(impact), 1)
+        self.assertIn(f'<div class="card-sub">总体影响：{impact}</div>', html)
+        self.assertIn('<div class="hero-metric-value">0%</div>', html)
+        self.assertEqual(html.count('<div class="card-value">0%</div>'), 2)
+        self.assertEqual(html.count('<div class="card-value">18%</div>'), 1)
         self.assertIn('置信度</div><div class="hero-metric-value">82%</div>', html)
         self.assertIn('置信度</div><div class="card-value">82%</div>', html)
         self.assertIn('置信度</div><div class="card-value">94%</div>', html)
@@ -392,7 +397,6 @@ class RenderReportCliTest(unittest.TestCase):
         self.assertNotIn('Worker故障-进程申请不到CPU/内存/IO等资源', html)
         self.assertIn('<span class="chip chip-conf">置信 94%</span>', html)
         self.assertIn('<span class="chip chip-conf">置信 61%</span>', html)
-        self.assertIn('<div class="card-value">0%</div>', html)
         self.assertNotIn('>故障标签<', html)
 
     def test_classification_must_follow_one_taxonomy_branch(self):

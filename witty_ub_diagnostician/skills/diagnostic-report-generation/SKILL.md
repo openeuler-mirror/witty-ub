@@ -88,7 +88,7 @@ python3 "$scripts/generate_report.py" "$work/draft.json" "$work/labelled.json" -
 
 - 顶层用 `report/basic_info/incident_summary/faults[]/fault_relations[]/action_plan[]/statistics/workflow`，经验检索放 `experience_refs[]`（字段见 `--spec experience_refs`）。新报告即使单故障也显式写 `faults[0]`，至少含 `id/role/status/severity/title/conclusion`，用非 `auto:` 的稳定 ID 供确认后派生案例。渲染器只为历史扁平报告自动包装 F01。置信度为 0～1 的 JSON 数值，最多两位小数。
 - 每条故障的 `conclusion.one_line_conclusion` 必填。多故障另填 `incident_summary.one_line_conclusion`，单故障省略该字段时复用故障结论。摘要和结论须为非空文本，禁止用 `null`、空白或字符串 `"null"`、`"None"` 占位。
-- 事件摘要分类取自 `primary_fault_id`，综合置信度用 `incident_summary.confidence`；每条故障有自己的置信度及 `affected_scope_pct/affected_scope_desc`，多故障总体影响用 `incident_summary.overall_impact`。HTML 卡片显示域、组件、影响范围和置信度，类型保存在 JSON。单故障 KVCache 卡片显示全报告异常 Trace 占比。
+- 事件摘要分类取自 `primary_fault_id`，综合置信度用 `incident_summary.confidence`；每条故障有自己的置信度及 `affected_scope_pct/affected_scope_desc`。HTML 卡片显示域、组件、影响范围和置信度，类型保存在 JSON。页头和事件摘要的影响范围显示主故障 `affected_scope_pct`，有 `basic_info.trace_counts` 字段时统一显示全报告异常 Trace 占比，未取得时显示“—”。多故障的 `incident_summary.overall_impact` 仅作摘要卡片下方的说明，各故障档案仍显示各自的占比。
 - KVCache 定界后由生成器调用 `POST /stats/report_trace_counts`，按 Trace ID 去重，故障事件、时延异常及交集写入侧车供摘要和故障档案共用。自由文本只描述本故障证据，全局计数与占比由模板展示。离线可用 `--trace-stats` 指定同范围接口响应，缺失时页面标未取得；BRPC 用批次摘要。
 - HTML 章节按日志基本信息、事件诊断摘要、故障清单与关系（仅多故障）、综合处置计划（有则显示）、统计分析、故障档案、诊断工作追踪连续编号，最多 7 节，单故障通常为 01～05。九类内容板块还包括档案中的分析结论、解决方案、根因分析、故障传播链、知识库匹配及源码分析。Jinja2 模板生成独立可打印 HTML，CSS 绘制图表，内联 SVG 绘制断轴锯齿，无 JS 依赖。
 

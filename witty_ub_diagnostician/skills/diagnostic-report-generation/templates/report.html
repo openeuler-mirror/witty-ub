@@ -49,7 +49,7 @@ html { -webkit-text-size-adjust: 100%; }
 .status-badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .status-badge.ok { background: var(--success-pale); color: var(--success); }
 .status-badge.warn { background: var(--warning-pale); color: var(--warning); }
-.conclusion-card .card-sub { font-size: 12px; color: var(--gray-500); margin-top: 4px; overflow-wrap: anywhere; }
+.conclusion-box > .card-sub, .conclusion-card .card-sub { font-size: 12px; color: var(--gray-500); margin-top: 4px; overflow-wrap: anywhere; }
 .conclusion-func {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 10px;
   margin-top: 14px; background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--brand);
@@ -1064,7 +1064,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {%- if incident_summary -%}
   {%- set inc = incident_summary -%}
 {%- else -%}
-  {%- set inc = {'fault_count':fault_list | length,'primary_fault_id':f0.id,'secondary_fault_count':0,'independent_fault_count':0,'overall_impact':f0.conclusion.affected_scope_desc,'confidence':f0.conclusion.confidence} -%}
+  {%- set inc = {'fault_count':fault_list | length,'primary_fault_id':f0.id,'secondary_fault_count':0,'independent_fault_count':0,'confidence':f0.conclusion.confidence} -%}
 {%- endif -%}
 {%- set incident_text = inc.one_line_conclusion | summary_text -%}
 {%- if not incident_text and not is_multi -%}
@@ -1091,13 +1091,10 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
   <div class="{{ card }}"><div class="{{ label }}">{{ name }}</div><div class="{{ value }}">{{ classification or fallback }}</div></div>
   {% endfor %}
   <div class="{{ card }}">
-    {% if counted and not is_multi %}
-    <div class="{{ label }}">全报告异常 Trace 占比</div>
-    <div class="{{ value }}">{% if counts and counts.affected_ratio is not none %}{{ counts.affected_ratio }}%{% else %}—{% endif %}</div>
-    {% else %}
-    <div class="{{ label }}">影响范围</div>
-    <div class="{{ value }}">{% if overall %}{{ inc.overall_impact or '—' }}{% elif c.affected_scope_pct is defined and c.affected_scope_pct not in (none, '') %}{{ c.affected_scope_pct }}%{% else %}—{% endif %}</div>
-    {% endif %}
+    {% set use_counts = counted and (overall or not is_multi) %}
+    {% set scope_pct = counts.affected_ratio if use_counts else c.affected_scope_pct %}
+    <div class="{{ label }}"{% if overall %} title="{{ '全报告异常 Trace 占比' if use_counts else '主故障影响占比' }}"{% endif %}>{{ '全报告异常 Trace 占比' if counted and not is_multi else '影响范围' }}</div>
+    <div class="{{ value }}">{% if scope_pct is defined and scope_pct not in (none, '') %}{{ scope_pct }}%{% else %}—{% endif %}</div>
     {% if not overall and not hero and c.affected_scope_desc %}<div class="card-sub">{% if counted and not is_multi %}本故障影响范围：{% endif %}{{ c.affected_scope_desc }}</div>{% endif %}
   </div>
   <div class="{{ card }}"><div class="{{ label }}">置信度</div><div class="{{ value }}">{{ confidence | confidence_pct }}</div></div>
@@ -1149,6 +1146,9 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 <div class="conclusion-box">
   <div class="conclusion-text">{{ summary or (c.one_line_conclusion | summary_text) or '故障结论待补充' }}</div>
   {{ m_fault_cards(c, confidence, overall=overall) }}
+  {% if overall and inc.overall_impact %}
+  <div class="card-sub">总体影响：{{ inc.overall_impact }}</div>
+  {% endif %}
   {% if counted %}
   <div class="card-sub">{% if counts %}本报告统计范围为{% if counts.scope.source_log_ids %}所选 {{ counts.scope.source_log_ids|length }} 份日志{% elif counts.scope.log_file %}{{ counts.scope.log_file }}{% else %}整个知识库{% endif %}（{{ counts.scope.operation or "全部操作" }}）。共 {{ counts.total_trace_cnt }} 条 Trace，含故障事件 {{ counts.fault_trace_cnt }} 条，时延异常 {{ counts.latency_anomaly_trace_cnt }} 条，两者重叠 {{ counts.overlap_trace_cnt }} 条，异常去重合计 {{ counts.affected_trace_cnt }} 条。{% else %}本报告的 Trace 统计未取得。{% endif %}</div>
   {% endif %}

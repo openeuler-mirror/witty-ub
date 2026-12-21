@@ -452,9 +452,50 @@ export const fetchFaultTracesByTraceIds = async (
 export const fetchFailureMode = async (failureModeId: string) =>
   request<any>(`/failure_mode/${encodeURIComponent(failureModeId)}`)
 
-// 资产级 profiling 全量（files + rows），文件选择由前端客户端过滤
-export const fetchBrpcProfilingKnowledge = (kbId: string) =>
-  request<{ files?: any[]; rows?: any[] }>(`/brpc_profiling/knowledge/${encodeURIComponent(kbId)}`)
+export type BrpcProfilingFileOption = {
+  log_id: string
+  log_name?: string | null
+  source_file?: string | null
+}
+
+export type BrpcProfilingRow = {
+  log_id: string
+  source_file: string | null
+  timestamp: string | null
+  interface_name: string
+  success_count: number
+  failure_count: number
+  total_ns: number
+  avg_ns: number
+  max_ns: number
+  min_ns: number
+  p50_ns: number | null
+  p90_ns: number | null
+  p95_ns: number | null
+  p99_ns: number | null
+  p999_ns: number | null
+}
+
+// 后端返回全部文件列表，但采样只属于指定文件，未指定时默认取首个文件。
+export const fetchBrpcProfilingKnowledge = async (kbId: string, file?: BrpcProfilingFileOption) => {
+  const query = new URLSearchParams()
+  if (file) {
+    query.set('log_id', file.log_id)
+    // 空文件名也要显式传入，否则会查到同一日志包下的所有文件。
+    query.set('source_file', file.source_file ?? '')
+  }
+  try {
+    return await request<{ files: BrpcProfilingFileOption[]; rows: BrpcProfilingRow[] }>(
+      `/brpc_profiling/knowledge/${encodeURIComponent(kbId)}${file ? `?${query}` : ''}`,
+    )
+  } catch (error) {
+    // 仅将无采样视为空结果，资产库不存在等错误仍向上抛出。
+    if (error instanceof Error && error.message === 'UBSocket profiling 数据不存在') {
+      return { files: [], rows: [] }
+    }
+    throw error
+  }
+}
 
 export const fetchBrpcBatch = (taskId: string) =>
   request<{ task_id: string; batch_id: string }>(
