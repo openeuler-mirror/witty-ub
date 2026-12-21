@@ -18,11 +18,13 @@ const {
   brpcLatencyMonitorRef,
   brpcLatencyRef,
   brpcLoading,
+  brpcMonitorError,
   brpcMonitorTab,
   brpcOverviewSelectedIfaces,
   brpcProfilingFiles,
   brpcScopeTasks,
   brpcSelectedFileKey,
+  loadBrpcProfiling,
   brpcSingleIface,
   brpcSingleLatencyColor,
   brpcSingleLatencyMetrics,
@@ -115,7 +117,7 @@ const openSingleIface = (iface: string) => {
 
 <template>
   <template v-if="brpcMonitorTab === 'iface'">
-    <div class="kpi-row">
+    <div class="kpi-row" :style="{ visibility: brpcLoading ? 'hidden' : undefined }">
       <div class="kpi-card">
         <div class="kpi-num">{{ brpcKpi.ifaceCount }}</div>
         <div class="kpi-label">接口数</div>
@@ -154,7 +156,7 @@ const openSingleIface = (iface: string) => {
         <div class="kpi-label">偏高接口数</div>
       </div>
     </div>
-    <div v-if="brpcLoading" class="empty" style="padding: 28px 0">
+    <div v-if="brpcLoading && !brpcProfilingFiles.length" class="empty" style="padding: 28px 0">
       <div class="icon">⏳</div>
       <div>正在加载 UBSocket 监控数据...</div>
     </div>
@@ -163,15 +165,19 @@ const openSingleIface = (iface: string) => {
       <div>暂无已完成的 UBSocket 任务</div>
       <div class="hint">在任务管理中创建 UBSocket 类型任务，解析完成后即可查看接口监控</div>
     </div>
-    <div v-else-if="brpcProfilingFiles.length === 0" class="empty" style="padding: 36px 0">
+    <div
+      v-else-if="brpcProfilingFiles.length === 0 && !brpcMonitorError"
+      class="empty"
+      style="padding: 36px 0"
+    >
       <div class="icon">📭</div>
       <div>无接口日志文件，请检查是否存在profiling文件</div>
     </div>
-    <template v-else>
+    <template v-else-if="brpcProfilingFiles.length">
       <!-- 文件选择条：文件存在但无数据时明确说明，避免“看起来像没过滤” -->
       <div class="monitor-toolbar">
         <span class="monitor-toolbar-label">选择 profiling 文件：</span>
-        <select class="select" v-model="brpcSelectedFileKey">
+        <select class="select" v-model="brpcSelectedFileKey" @change="loadBrpcProfiling">
           <option
             v-for="file in brpcProfilingFiles"
             :key="brpcFileKey(file)"
@@ -180,11 +186,18 @@ const openSingleIface = (iface: string) => {
             {{ brpcFileLabel(file) }}
           </option>
         </select>
-        <span class="monitor-toolbar-hint">{{ brpcIfaceNames.length }} 个接口</span>
+        <span v-if="brpcLoading" class="monitor-toolbar-hint" role="status">正在加载采样...</span>
+        <span v-else class="monitor-toolbar-hint">{{ brpcIfaceNames.length }} 个接口</span>
       </div>
 
-      <div v-if="!brpcHasRows" class="brpc-chart-empty" role="status">当前筛选时间范围内无数据</div>
-      <template v-else>
+      <div
+        v-if="!brpcHasRows && !brpcLoading && !brpcMonitorError"
+        class="brpc-chart-empty"
+        role="status"
+      >
+        当前筛选时间范围内无数据
+      </div>
+      <div v-if="brpcHasRows" v-show="!brpcLoading">
         <div class="monitor-grid">
           <!-- 卡片 1：全接口总览（成功率 + 时延共用一套接口勾选，左右并排对照） -->
           <article class="monitor-card monitor-card-wide">
@@ -415,7 +428,7 @@ const openSingleIface = (iface: string) => {
             </table>
           </div>
         </article>
-      </template>
+      </div>
     </template>
   </template>
 </template>
