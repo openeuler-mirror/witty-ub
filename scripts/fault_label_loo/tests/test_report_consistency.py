@@ -104,7 +104,9 @@ class ReportConsistencyTests(unittest.TestCase):
         render_report.normalize_compat(draft)
         template = Path(render_report.__file__).resolve().parents[1] / "templates/report.html"
         html = render_report.render_report_html(draft, template, Path("draft.json"))
-        self.assertIn("两个节点受影响", html)
+        self.assertEqual(html.count("两个节点受影响"), 1)
+        self.assertIn('<div class="hero-metric-value">30.0%</div>', html)
+        self.assertIn('<div class="card-value">30.0%</div>', html)
         self.assertIn('<div class="card-value">4%</div>', html)
         self.assertIn('<div class="card-value">3%</div>', html)
         self.assertEqual(html.count("两者重叠 0 条，异常去重合计 3 条"), 3)
