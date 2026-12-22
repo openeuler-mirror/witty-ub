@@ -1986,21 +1986,22 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     <span class="section-title" data-subtitle="诊断过程、调用与执行结果">诊断工作追踪</span>
   </div>
   <div class="section-body">
+    {% set workflow = workflow if workflow is mapping else {} %}
     <div class="workflow-summary">
       <div class="workflow-stat stat-session">
-        <div class="stat-num">{{ workflow.session_id }}</div>
+        <div class="stat-num">{{ workflow.session_id | summary_text or '未记录' }}</div>
         <div class="stat-label">Session</div>
       </div>
       <div class="workflow-stat">
-        <div class="stat-num">{{ workflow.total_steps }}</div>
+        <div class="stat-num">{{ workflow.total_steps if workflow.total_steps is count else '未记录' }}</div>
         <div class="stat-label">Steps</div>
       </div>
       <div class="workflow-stat">
-        <div class="stat-num">{{ workflow.api_calls }}</div>
+        <div class="stat-num">{{ workflow.api_calls if workflow.api_calls is count else '未记录' }}</div>
         <div class="stat-label">API Calls</div>
       </div>
       <div class="workflow-stat">
-        <div class="stat-num">{{ workflow.duration }}</div>
+        <div class="stat-num">{{ workflow.duration | summary_text or '未记录' }}</div>
         <div class="stat-label">耗时</div>
       </div>
     </div>
@@ -2019,7 +2020,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     </details>
     {% endfor %}
     {% endif %}
-    {% for step in workflow.steps %}
+    {% for step in workflow.steps or [] %}
     <div class="workflow-step">
       <div class="workflow-marker">
         <div class="workflow-dot"></div>

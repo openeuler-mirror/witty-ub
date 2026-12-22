@@ -245,6 +245,10 @@ def _summary_text(value):
     return value
 
 
+def _is_count(value):
+    return type(value) is int and value >= 0
+
+
 def _check_conclusion(path, conclusion, errors):
     if not isinstance(conclusion, dict):
         return
@@ -944,8 +948,15 @@ def validate(data) -> tuple[list[str], list[str]]:
                         )
 
     workflow = data.get("workflow")
-    if isinstance(workflow, dict) and not workflow.get("steps"):
-        warnings.append("workflow.steps: 为空，工作追踪只剩汇总数字")
+    if isinstance(workflow, dict):
+        for field in ("session_id", "duration"):
+            if not _summary_text(workflow.get(field)):
+                errors.append(f"workflow.{field}: 必须填写非空文本")
+        for field in ("total_steps", "api_calls"):
+            if not _is_count(workflow.get(field)):
+                errors.append(f"workflow.{field}: 必须填写非负整数")
+        if not workflow.get("steps"):
+            warnings.append("workflow.steps: 为空，工作追踪只剩汇总数字")
 
     return errors, warnings
 
@@ -1065,7 +1076,8 @@ time_heatmap[].pct: 0~100 的有限百分比数值（不带 %），故障量/时
 share_bar.cls=s-ok|s-warn|s-bottleneck，pct 为数字，各段合计建议 100，每套仅含同一操作。
 统计阶段缺少定界依据时 status=unassessed（待判定）。
 GET/SET 阶段清单（报告阶段名 ↔ 字段 ↔ 阈值）：references/REPORT_BLOCKS.md""",
-    "workflow": "session_id,total_steps,api_calls,duration,steps[]{title,api_calls[],result}",
+    "workflow": """session_id,total_steps,api_calls,duration,steps[]{title,api_calls[],result}
+四项汇总均必填，session_id 和 duration 为非空文本，total_steps 和 api_calls 为非负整数（允许 0）""",
     "source_code": "component,failure_mode_id,call_chain[]{function,file,line,role,role_label,call_site,code[]{num,text,highlight,ellipsis},analysis},fix_suggestion",
     "incident": "incident_summary{one_line_conclusion,fault_count,primary_fault_id,secondary_fault_count,independent_fault_count,overall_impact,confidence}（confidence 为 0~1 JSON number，页面显示为百分比）。one_line_conclusion 须为非空文本，多故障必填，单故障省略时复用故障结论。",
     "action_plan": "priority,fault_ids[],action,depends_on,expected_effect,verify",
@@ -1282,6 +1294,7 @@ def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
     env.filters["safe_report_html"] = lambda value: Markup(_safe_report_html(value))
     env.filters["confidence_pct"] = _format_confidence
     env.filters["summary_text"] = _summary_text
+    env.tests["count"] = _is_count
     env.filters["time_hotspot_chart"] = _time_hotspot_chart
     try:
         return env.get_template(template_path.name).render({**data, "primary_fault": primary_fault(data)})
@@ -1639,6 +1652,14 @@ def main(argv=None) -> int:
     report_block = data.get("report")
     if isinstance(report_block, dict):
         report_block["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    # 取证草稿跨进程计时到出报告，侧车只保存最终耗时，重渲染时不再累加。
+    workflow = data.get("workflow")
+    if isinstance(workflow, dict):
+        started_at = workflow.pop("_started_at", None)
+        now = time.time()
+        if type(started_at) in (int, float) and 0 < started_at <= now:
+            workflow["duration"] = f"{now - started_at:.3f}s"
 
     template_path = Path(args.template)
     try:

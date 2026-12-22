@@ -43,7 +43,8 @@ class PrepareReportTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, patch.object(prepare_report, "_http_json", side_effect=api):
             args = ["k", folder, "--log-id", "a", "--operation", "SET", "--start-time", "2026-07-17T03:12:00"]
-            self.assertEqual(prepare_report.main(args), 0)
+            with patch.dict("os.environ", {"OPENCODE_SESSION_ID": "  "}):
+                self.assertEqual(prepare_report.main(args), 0)
             self.assertTrue(all(body["log_id"] == "a" and body["operation"] == "SET"
                                 and body["start_time"] == "2026-07-17 03:12:00"
                                 for url, body in requests if "/stats/" in url))
@@ -56,17 +57,30 @@ class PrepareReportTests(unittest.TestCase):
             self.assertEqual(operation["hot_windows"][0]["fault_trace_cnt"], 5)
             path = Path(folder, "draft.json")
             draft = json.loads(path.read_text())
+            workflow = draft["workflow"]
+            self.assertRegex(workflow["session_id"], r"^diag-[0-9a-f-]+$")
+            self.assertRegex(workflow["duration"], r"^\d+\.\d{3}s$")
+            self.assertEqual(workflow["total_steps"], len(workflow["steps"]))
+            self.assertEqual(workflow["api_calls"], len(requests))
             self.assertEqual(draft["basic_info"]["trace_scope"],
                              {"source_log_ids": ["a"], "operation": "SET", "start_time": "2026-07-17 03:12:00"})
             self.assertEqual(draft["statistics"]["time_heatmap"][0]["pct"], 100)
             draft["report"]["title"] = "Edited"
             path.write_text(json.dumps(draft))
             requests.clear()
-            self.assertEqual(prepare_report.main(args), 0)
+            with patch.dict("os.environ", {"OPENCODE_SESSION_ID": "new-session"}):
+                self.assertEqual(prepare_report.main(args), 0)
+                resumed = json.loads(Path(folder, "collected-draft.json").read_text())["workflow"]
+                for field in ("session_id", "_started_at"):
+                    self.assertEqual(resumed[field], workflow[field])
             self.assertEqual(requests, [])
             self.assertEqual(json.loads(path.read_text()), draft)
             self.assertNotEqual(prepare_report.main(["k", folder]), 0)
             self.assertEqual(requests, [])
+            with tempfile.TemporaryDirectory() as fresh, patch.dict("os.environ", {"OPENCODE_SESSION_ID": "new-session"}):
+                self.assertEqual(prepare_report.main(["k", fresh, *args[2:]]), 0)
+                created = json.loads(Path(fresh, "draft.json").read_text())["workflow"]
+                self.assertEqual(created["session_id"], "new-session")
 
     def test_empty_bounded_error_snapshot_can_be_referenced(self):
         scope = {"kb_id": "k", "start_time": "2026-07-17 03:12:00", "end_time": "2026-07-17 03:14:00"}

@@ -23,7 +23,7 @@ def report_data() -> dict:
             "total_trace_cnt": 1,
         },
         "statistics": {},
-        "workflow": {"steps": []},
+        "workflow": {"session_id": "test-session", "total_steps": 0, "api_calls": 0, "duration": "1s", "steps": []},
         "faults": [
             {
                 "id": "F01",
@@ -43,6 +43,56 @@ def report_data() -> dict:
 
 
 class RenderReportCliTest(unittest.TestCase):
+    def test_workflow_summary_requires_text_and_counts(self):
+        for field in ("session_id", "duration", "total_steps", "api_calls"):
+            invalid = [None, "", " \t", "null", "None", False, [], {}]
+            invalid += [-1, 1.5, "2"] if field in ("total_steps", "api_calls") else [1]
+            for value in invalid:
+                with self.subTest(field=field, value=value):
+                    data = report_data()
+                    data["workflow"][field] = value
+                    errors, _ = render_report.validate(data)
+                    self.assertTrue(any(e.startswith(f"workflow.{field}:") for e in errors))
+
+    def test_missing_workflow_stats_block_publication_and_are_marked_in_preview(self):
+        data = report_data()
+        data["workflow"] = {"steps": []}
+        with tempfile.TemporaryDirectory() as temp:
+            source, output = Path(temp, "draft.json"), Path(temp, "report.html")
+            source.write_text(json.dumps(data), encoding="utf-8")
+            for option in ("--validate-only", str(output)):
+                with redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(render_report.main([str(source), option]), 2)
+                for field in ("session_id", "total_steps", "api_calls", "duration"):
+                    self.assertIn(f"workflow.{field}", stderr.getvalue())
+                self.assertFalse(output.exists())
+                self.assertFalse(output.with_suffix(".json").exists())
+            for workflow in (None, {"session_id": " ", "total_steps": None, "api_calls": [], "duration": "null"}):
+                data["workflow"] = workflow
+                source.write_text(json.dumps(data), encoding="utf-8")
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                    self.assertEqual(render_report.main([str(source), str(output), "--allow-incomplete"]), 0)
+                self.assertEqual(output.read_text().count('<div class="stat-num">未记录</div>'), 4)
+
+    def test_workflow_duration_is_finalized_once_and_zero_counts_are_visible(self):
+        data = report_data()
+        data["workflow"]["_started_at"] = 1000.0
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()):
+            source = Path(temp, "draft.json")
+            source.write_text(json.dumps(data), encoding="utf-8")
+            for name, now in (("first", 1042.5), ("rerender", 2000.0)):
+                output = Path(temp, name + ".html")
+                with patch.object(render_report.time, "time", return_value=now):
+                    self.assertEqual(render_report.main([str(source), str(output)]), 0)
+                html = output.read_text().split('id="workflow"')[1]
+                self.assertIn('<div class="stat-num">test-session</div>', html)
+                self.assertIn('<div class="stat-num">42.500s</div>', html)
+                self.assertEqual(html.count('<div class="stat-num">0</div>'), 2)
+                source = output.with_suffix(".json")
+                workflow = json.loads(source.read_text())["workflow"]
+                self.assertNotIn("_started_at", workflow)
+                self.assertEqual(workflow["duration"], "42.500s")
+
     def test_null_incident_summary_blocks_validation_and_publication(self):
         data = report_data()
         with tempfile.TemporaryDirectory() as temp:
