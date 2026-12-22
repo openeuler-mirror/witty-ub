@@ -86,6 +86,7 @@ python3 "$scripts/generate_report.py" "$work/draft.json" "$work/labelled.json" -
 
 ## 报告契约与交付
 
+- 诊断工作追踪的四项汇总必填。`workflow.session_id` 和 `workflow.duration` 必须是非空文本，`workflow.total_steps` 和 `workflow.api_calls` 必须是非负整数，允许实际计数为 0。KVCache 固定取证会自动填写，出报告时更新总耗时。手写草稿和 BRPC 报告在草稿中填写这四项，`explanation.json` 不接收 `workflow`。
 - 顶层用 `report/basic_info/incident_summary/faults[]/fault_relations[]/action_plan[]/statistics/workflow`，经验检索放 `experience_refs[]`（字段见 `--spec experience_refs`）。新报告即使单故障也显式写 `faults[0]`，至少含 `id/role/status/severity/title/conclusion`，用非 `auto:` 的稳定 ID 供确认后派生案例。渲染器只为历史扁平报告自动包装 F01。置信度为 0～1 的 JSON 数值，最多两位小数。
 - 每条故障的 `conclusion.one_line_conclusion` 必填。多故障另填 `incident_summary.one_line_conclusion`，单故障省略该字段时复用故障结论。摘要和结论须为非空文本，禁止用 `null`、空白或字符串 `"null"`、`"None"` 占位。
 - 事件摘要分类取自 `primary_fault_id`，综合置信度用 `incident_summary.confidence`；每条故障有自己的置信度及 `affected_scope_pct/affected_scope_desc`。HTML 卡片显示域、组件、影响范围和置信度，类型保存在 JSON。页头和事件摘要的影响范围显示主故障 `affected_scope_pct`，有 `basic_info.trace_counts` 字段时统一显示全报告异常 Trace 占比，未取得时显示“—”。多故障的 `incident_summary.overall_impact` 仅作摘要卡片下方的说明，各故障档案仍显示各自的占比。

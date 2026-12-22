@@ -45,7 +45,8 @@ def error_block(**kwargs):
 def report_data(error):
     return {"report": {"title": "合成通断分布回归", "report_id": "test", "generated_at": "2026-10-26 12:05:00"},
             "basic_info": {"kb_id": "synthetic-kb", "kb_name": "合成数据", "total_trace_cnt": 10},
-            "statistics": {}, "workflow": {},
+            "statistics": {},
+            "workflow": {"session_id": "error-test", "total_steps": 0, "api_calls": 0, "duration": "1s"},
             "faults": [{"id": "F01", "title": "通断故障", "role": "primary", "status": "confirmed", "severity": "P2",
                         "category": "error", "error": error,
                         "conclusion": {"first_level_label": None, "second_level_label": None,

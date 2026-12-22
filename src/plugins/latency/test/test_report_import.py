@@ -79,7 +79,7 @@ def _payload(faults=None):
             "total_trace_cnt": 100,
         },
         "statistics": {},
-        "workflow": {"steps": []},
+        "workflow": {"session_id": "import-test", "total_steps": 0, "api_calls": 0, "duration": "1s", "steps": []},
         "faults": faults if faults is not None else [_fault()],
     }
 
@@ -334,7 +334,7 @@ async def test_flat_report_has_stable_import_fault_and_original_preserved(report
         "report": {"title": "扁平报告", "report_id": "OLD-2"},
         "basic_info": {"kb_id": "old-kb", "kb_name": "旧库"},
         "statistics": {},
-        "workflow": {"steps": []},
+        "workflow": {"session_id": "flat-test", "total_steps": 0, "api_calls": 0, "duration": "1s", "steps": []},
         "conclusion": {
             "one_line_conclusion": "请求失败",
             "key_findings": ["错误率上升"],

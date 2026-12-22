@@ -540,6 +540,8 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 
 ## 板块 8：诊断工作追踪 (workflow)
 
+四项汇总必填。`session_id` 和 `duration` 必须是非空文本，不接受空白、`null`、`"null"` 或 `"None"`。`total_steps` 和 `api_calls` 必须是非负整数，允许 0。只有显式使用 `--allow-incomplete` 兼容旧报告时，缺项才会在 HTML 中标为“未记录”。
+
 经验库引用写入报告顶层 `experience_refs[]`，由此板块展示。用 `render_report.py --spec experience_refs` 查字段，并按 [经验引用模板](../../experience-skill/references/CITATION_TEMPLATE.md) 填写。
 
 ```json
@@ -750,7 +752,8 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 ## 板块 8：诊断工作追踪
 
 **撰写原则**
-- `session_id` 从 opencode session 环境变量或用户输入获取；`duration` 为诊断到出报告的总耗时
+- KVCache 固定取证优先使用 `OPENCODE_SESSION_ID`，缺失时为本次诊断生成独立会话 ID。同一工作目录续跑沿用会话 ID 和计时起点。
+- `duration` 记录从开始取证到出报告的总耗时（如 `45.312s`）。重新渲染已发布的报告 JSON 时保留原耗时。
 - `api_calls` 为实际调用次数（含重复调用）；`result` 摘要 ≤30 字，简洁有信息量
 - 典型 Step 3「组件定位与故障粗筛」的 API 组合：`POST /stats/stages`、
   `POST /stats/error_codes (top_n=5)`、`POST /stats/pods (top_n=5)`、`POST /stats/heatmap`
