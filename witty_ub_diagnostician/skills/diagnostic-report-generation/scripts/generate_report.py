@@ -337,6 +337,19 @@ def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None
         return result
 
 
+def _report_cases(cases, api_base, assets_dir):
+    """Keep reference labels separate from links to confirmed database cases."""
+    if cases is not None or not api_base:
+        return cases, cases, False
+    if assets_dir == default_matching.ASSETS and match_cases.initial_import(api_base):
+        packaged = default_matching.asset('cosine_bank', assets_dir)['cases']
+        # Packaged IDs are stable report/fault keys, never live case links.
+        return packaged, packaged, True
+    live = match_cases.fetch_report_cases(api_base)
+    closed = [case for case in live if case.get('status') == 'confirmed' and case.get('verification_closed')]
+    return closed, live, False
+
+
 def _label_report(payload, cases, log_dir, work_dir, api_base, classifier_model, *, timings, evidence_groups):
     """Classify each fault from its own observations, with a report-wide audit record."""
     if timings is None:
@@ -377,13 +390,9 @@ def _label_report(payload, cases, log_dir, work_dir, api_base, classifier_model,
             parallel=True,
         )
     hashes=_write_evidence(directory,'report',profile,structured,raw,context)
-    knowledge_cases = cases
-    decision_cases = cases
-    if cases is None and api_base:
-        with timings.measure('案例库读取'):
-            knowledge_cases = match_cases.fetch_report_cases(api_base)
-            decision_cases = [case for case in knowledge_cases or []
-                              if case.get('status') == 'confirmed' and case.get('verification_closed')]
+    with timings.measure('案例库读取'):
+        decision_cases, knowledge_cases, packaged = _report_cases(cases, api_base, assets_dir)
+    linked_cases = [] if packaged else knowledge_cases
     query_identities = default_matching.identities(payload)
     report_files = context['provenance']['files']
     report_hash = default_matching.digest(sorted(f['sha256'] for f in report_files)) if report_files else None
@@ -391,11 +400,14 @@ def _label_report(payload, cases, log_dir, work_dir, api_base, classifier_model,
     def match_observations(observations, scope, include_catalog):
         query, observed, raw_logs, mined = observations
         with timings.measure('案例匹配与分类'):
-            return default_matching.match(
+            matched = default_matching.match(
                 query, decision_cases, observed, raw_logs, mined, model=model, assets_dir=assets_dir,
                 query_identities=query_identities, knowledge_cases=knowledge_cases,
                 scope=scope, report_log_content_sha256=report_hash, include_catalog_candidates=include_catalog,
             )
+            if packaged:
+                matched['feature_usage']['case_source'] = 'packaged_snapshot'
+            return matched
 
     matched = match_observations((profile, structured, raw, context), 'report', len(targets) == 1)
     (directory/'report.matches.json').write_text(json.dumps(matched,ensure_ascii=False,indent=2)+'\n')
@@ -404,7 +416,7 @@ def _label_report(payload, cases, log_dir, work_dir, api_base, classifier_model,
         _,target=targets[0]
         target['label_matching']=_matching_record(matched,'report','report',hashes,raw)
         _apply_label(target, matched, knowledge_cases, query_identities)
-        _apply_knowledge_matches(target,matched,knowledge_cases)
+        _apply_knowledge_matches(target,matched,linked_cases)
     else:
         for index, observations in enumerate(_fault_observations(
                 observed_payload["faults"], log_dir, timings, fault_peers, fault_software, trace_groups)):
@@ -414,7 +426,7 @@ def _label_report(payload, cases, log_dir, work_dir, api_base, classifier_model,
             fault_match = match_observations(observations, 'fault', True)
             target['label_matching'] = _matching_record(fault_match, 'fault', stem, fault_hashes, observations[2])
             _apply_label(target, fault_match, knowledge_cases, query_identities)
-            _apply_knowledge_matches(target,fault_match,knowledge_cases)
+            _apply_knowledge_matches(target,fault_match,linked_cases)
             (directory/(stem+'.matches.json')).write_text(json.dumps(fault_match,ensure_ascii=False,indent=2)+'\n')
     if evidence_groups:
         for f in faults:

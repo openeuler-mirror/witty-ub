@@ -3,7 +3,7 @@
   "policy": "numeric-units-classifier-cosine-fallback-v1",
   "feature_version": "contextual-log-observations-v2",
   "training_reports": 537,
-  "reference_cases": 526,
+  "reference_cases": 577,
   "files": {
     "numeric_classifier": {
       "path": "numeric_classifier.json.gz",
@@ -11,7 +11,7 @@
     },
     "cosine_bank": {
       "path": "cosine_bank.json.gz",
-      "sha256": "8b113bdbbfa6a8ad4d183c14812cc90901f88b2ce9f6c0b7656049611a6533a4",
+      "sha256": "5197e9bbfe67e3616be4ec3933790f0149f97370fdd0195c21504f1be95d7eea",
       "reports": 537,
       "archive_sha256": "c5b0a49f0dd4f7857e2cbd666b7be3df8297a8948de79573f6a3de3451ab5984"
     }
@@ -34,7 +34,7 @@
     "matched_scenes": 141
   },
   "source_observation_cache_version": "report-evidence-fingerprint-v1",
-  "reference_reports": 486,
+  "reference_reports": 537,
   "classifier_view": "all_context_v2",
   "model_version": "all-context-v2-full-537-family-weighted-v1",
   "class_counts": {
@@ -58,5 +58,7 @@
     "all_context": 0.5,
     "templates": 1.0,
     "sequences": 0.5
-  }
+  },
+  "reference_version": "20261223164806-9cdb101578",
+  "confirmed_case_count": 578
 }

@@ -44,6 +44,14 @@ python3 scripts/fault_label_loo/package_report_observations.py \
   --assets witty_ub_diagnostician/skills/case-matching/assets/default_label_policy
 ```
 
+将部署验证过的运行时参考库固化到同一批内置报告时，使用已完成首次导入且分类器就绪的服务。命令会检查权重、训练语料、报告向量和闭环案例的一致性，并保留重训所需的报告观测键。案例标识采用报告内容哈希和故障 ID，重新建库后仍可关联。
+
+```bash
+python3 scripts/fault_label_loo/package_runtime_bank.py \
+  --version /var/witty-ub/fault_classifier/versions/20261223164806-9cdb101578 \
+  --api-base http://127.0.0.1:9772
+```
+
 部署说明见 case-matching skill 的 `references/DEFAULT_LABEL_POLICY.md`。下文 v5/v6 表格和命令描述历史评估协议。
 
 公共特征与推理代码在 `witty_ub_diagnostician/skills/case-matching/scripts/`。

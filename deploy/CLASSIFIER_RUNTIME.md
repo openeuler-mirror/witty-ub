@@ -17,7 +17,7 @@
     scripts/
     assets/default_label_policy/
       numeric_classifier.json.gz       # 内置 537 份全量报告训练的合并特征权重
-      cosine_bank.json.gz              # 537 份报告观测，含 486 个来源的 K4 参考案例
+      cosine_bank.json.gz              # 537 份报告观测，577 条有组件标签的闭环案例
       manifest.json
   fault_classifier/                    # 运行数据，普通升级保留
     active.json                        # 当前发布版本
@@ -87,6 +87,11 @@ WITTY_CLASSIFIER_MODEL_DIR=/mnt/witty-classifier
 或为同名卷配置共享存储驱动。没有共享目录时，另一台机器上的 Agent 无法读取后端新训练的权重。
 
 ## 验证
+
+首次启动且尚无已发布版本时，在线报告在案例库为空（`idle`）或预置报告导入中（`importing`）使用内置快照完成分类。
+此时 `label_matching.feature_usage.case_source` 为 `packaged_snapshot`，不会生成指向尚未导入案例的链接。
+导入完成后，报告从 API 读取已确认案例，以报告内容哈希关联完整向量。即使案例 UUID 重新生成，也能在后台发布之前使用内置向量。
+已有发布版本的服务重启时继续使用该版本。
 
 `GET /diag_case_library/classifier/status` 查看状态和版本；案例库顶部显示同一状态。
 训练完成后检查 `active.json` 指向的版本目录；生成报告的 `label_matching.decision.model_id`
