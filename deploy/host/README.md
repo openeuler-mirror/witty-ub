@@ -290,5 +290,7 @@ journalctl --user -u witty-ub-frontend.service -f
 
 ## 故障分类器与自动重训
 
+`deploy.sh --deploy` 和 `--start` 会在复制 Agent 后校验参考库和异常 Trace 筛选逻辑，输出参考库版本及案例数。分离部署时请同步更新前后端，在前端设置 `WITTY_BACKEND_URL`。单独启动 OpenCode 或安装其 systemd 服务时也会沿用该地址，显式指定的 `WITTY_API_BASE` 优先。
+
 后端和 Agent 统一读取 `/var/witty-ub/fault_classifier/` 的已发布权重。
 训练依赖、升级保留规则、跨机器共享目录及验证方式见[分类器部署说明](../CLASSIFIER_RUNTIME.md)。

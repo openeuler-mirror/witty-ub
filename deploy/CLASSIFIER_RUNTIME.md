@@ -36,7 +36,16 @@
 修改报告目录 `WITTY_REPORT_DIR` 不会改变部署启动器明确指定的模型目录。
 `WITTY_CASE_MATCHING_DIR` 用于指定后端提取代码及初始资源目录，通常无需修改。
 
-源码部署直接读取仓库中的 case-matching 资源。RPM 安装助手校验包内权重、参考库及提取器。容器镜像构建也会校验后端与 Agent 各自打包的资源。三个部署方式共享相同的内置模型 `all-context-v2-full-537-family-weighted-v1`。使用 `Dockerfile.rpm` 时，RPM 仓需提供包含该运行时的新版后端包。
+源码部署直接读取仓库中的 case-matching 资源。RPM 安装助手校验包内权重、参考库及提取器。三种部署方式共享相同的内置模型 `all-context-v2-full-537-family-weighted-v1`。
+
+源码部署复制 Agent 后和容器构建时都会检查内置参考库、首次导入期间的案例选择，以及按日志合并时延异常和故障 Trace 的能力。后端还会核对仓库内置报告压缩包与参考库清单中的 SHA-256。可在仓库根目录单独运行检查，无需连接数据库或启动服务。
+
+```bash
+python3 -BS witty_ub_diagnostician/skills/diagnostic-report-generation/scripts/verify_runtime.py \
+    --archive data/builtin-reports/builtin-diagnostic-reports.zip
+```
+
+`Dockerfile.rpm` 从当前源码覆盖镜像中的报告脚本、分类器资源和内置报告压缩包，然后校验最终文件。基础 RPM 仍需支持分类器状态查询、异常 Trace 查询和报告日志接口。直接安装 RPM 时仍需使用包含最新资源的包。
 
 源码部署在启动时创建运行目录并赋予部署用户写权限；nohup 与 systemd 使用相同路径。
 Agent 的报告根目录也与后端统一为 `/var/witty-ub/reports`，可以同时为两端设置 `WITTY_REPORT_DIR` 覆盖。

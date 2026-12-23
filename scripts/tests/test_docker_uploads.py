@@ -60,6 +60,16 @@ class DockerUploadsTest(unittest.TestCase):
         for filename in ("report_cache", "task_handler", "deletion", "log_preprocessor"):
             self.assertIn(f"src/plugins/latency/task/{filename}.py", rpm)
         self.assertEqual(rpm.count("COPY --from=report-runtime / /"), 2)
+        runtime = rpm.split("FROM scratch AS report-runtime", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn("COPY witty_ub_diagnostician/skills/case-matching/assets/default_label_policy/ "
+                      "/var/witty-ub/classifier-runtime/assets/default_label_policy/", runtime)
+        self.assertIn("COPY data/builtin-reports/builtin-diagnostic-reports.zip "
+                      "/usr/share/witty-ub/builtin-reports/reports.zip", runtime)
+        for role in ("frontend", "all"):
+            stage = rpm.split("FROM repo AS " + role + "\n", 1)[1].split("\nFROM ", 1)[0]
+            self.assertLess(stage.index("COPY --from=experience-builder /var/witty-ub/witty_ub_diagnostician/"),
+                            stage.index("RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json "
+                                        "/var/witty-ub/witty_ub_diagnostician/"))
 
     def test_cached_old_image_skipped_and_explicit_old_image_rejected(self):
         command = DEPLOY[DEPLOY.index("has_report_runtime()"):DEPLOY.index("# Step 2: 验证镜像")]
@@ -74,7 +84,7 @@ log_error() { :; }
 docker() {
     case "$1" in
         image) return 0 ;;
-        run) [[ "$*" == *" new /usr/local/bin/verify_report_runtime.sh --report-cache-v1 frontend" ]] ;;
+        run) [[ "$*" == *" new /usr/local/bin/verify_report_runtime.sh --report-runtime-v2 frontend" ]] ;;
         *) exit 23 ;;
     esac
 }
