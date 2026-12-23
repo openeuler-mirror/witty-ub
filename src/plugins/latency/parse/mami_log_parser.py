@@ -6,14 +6,9 @@ Mami 日志由硬件管理守护进程（``mami_dev_ctrl.bin``）与内核 RAS �
 KVCache 日志处于同一本地时区 —— 年份由 KVCache 故障窗口锚定推断
 （见 ``_infer_year``）。
 
-只识别对"硬件故障"有判别力的模板（``MAMI_TEMPLATES``）：
-
-  - ``ras_interrupt``  ：``[mami RAS]``        Ras 中断处理
-  - ``link_change``    ：``port_msgq.c``       UB 端口 link 状态翻转
-  - ``port_mng_error`` ：``port_mng.c`` ERROR  UB 端口管理错误
-
-其余模块（``tpl`` / ``drm`` / ``UBLINKCOM`` …）在同一窗口内高频刷屏、跨故障域
-无区分度，不落库（结论来自案例关键字区分度统计）。
+识别模板 ``MAMI_TEMPLATES`` 已清空：不再识别任何 mami 硬件模板，本模块不会
+产出任何 mami 事件（``hardware_hit`` 恒为 False）。表 / 接口 / worker / 前端
+骨架保留，通道自然空转。
 
 本模块只产出事实（事件 + ``hardware`` 标志）；是否命中故障窗口由调用方用
 ``filter_by_window`` 完成。
@@ -44,9 +39,6 @@ _LINE_RE = re.compile(
     r"(?P<msg>.*)$"
 )
 
-_DEVID_RE = re.compile(r"devid=(\d+)")
-_STATUS_RE = re.compile(r"status=(\d+)")
-
 
 @dataclass(frozen=True, slots=True)
 class MamiEvent:
@@ -62,36 +54,9 @@ class MamiEvent:
     hardware: bool
 
 
-def _match_ras(module: str, level: str, loc: str, msg: str) -> str | None:
-    """内核 RAS 中断处理行。"""
-    if module.strip().upper() != "RAS" or "Ras interrupt" not in msg:
-        return None
-    devid = _DEVID_RE.search(msg)
-    return f"Ras interrupt(devid={devid.group(1)})" if devid else "Ras interrupt"
-
-
-def _match_link_change(module: str, level: str, loc: str, msg: str) -> str | None:
-    """UB 端口 link 状态翻转（``status=0`` down / ``status=1`` up）。"""
-    if "port_msgq.c" not in loc or "Send link change event" not in msg:
-        return None
-    status = _STATUS_RE.search(msg)
-    return f"link change status={status.group(1)}" if status else "link change"
-
-
-def _match_port_mng(module: str, level: str, loc: str, msg: str) -> str | None:
-    """``port_mng.c`` 的 ERROR（Unsupported chip_type / Get trace … Failed）。"""
-    if "port_mng.c" not in loc or level != "ERROR":
-        return None
-    head = msg.split("(", 1)[0].strip().rstrip(".")
-    return head or "port_mng error"
-
-
-#: (category, hardware 标志, 匹配函数)。匹配函数返回 signal 或 None。
-MAMI_TEMPLATES = (
-    ("ras_interrupt", True, _match_ras),
-    ("link_change", True, _match_link_change),
-    ("port_mng_error", True, _match_port_mng),
-)
+#: (category, hardware 标志, 匹配函数)。匹配规则已按需求删除，此处留空：
+#: 后端不再识别任何 mami 硬件模板，故不会产出 mami 事件。
+MAMI_TEMPLATES = ()
 
 #: 硬件故障类 category 集合（供"只看硬件故障"过滤使用）。
 MAMI_HARDWARE_CATEGORIES = tuple(

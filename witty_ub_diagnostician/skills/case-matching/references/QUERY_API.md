@@ -45,6 +45,6 @@
 | POST `/diag_case_library/search` | 常规宽召回 `{"page_num":1,"page_cnt":100}`；默认 `scope="library"` 取已验证的正式案例，按需加 `kb_id/fault_type/min_confidence`（置信度为 0～1 数值）。显式操作过滤才传 `operation`（GET、SET、MIXED、N/A）。二级标签须连同一级标签传入。报告跨库引用用 `{"scope":"all","include_status":["confirmed"],"page_num":1,"page_cnt":100}` | `total/matches[].case`，取 `id/first_level_label/second_level_label/verification_json` 等案例字段 |
 | POST `/diagnosis_case/search` | `{"kb_id":"KB","page_num":1,"page_cnt":100}`，可加 `fault_type/min_confidence`；无 `operation/scope/include_status` 和两级标签过滤。此通道仅作未确认线索 | `total/matches[].case` |
 | GET `/diag_case_library/{case_id}`、`/diagnosis_case/{case_id}` | 用相应通道的 `case.id` 或现象卡的详情指针 | 两者均取 `case`；已确认案例库另取 `source_report.status`、`source_report.classification_status` |
-| POST `/log_failure_event_result/log_semantic_profile`、`/mami_fault_event/query` | 用已有资产标识构造请求，例如 `{"log_id":"LOG"}`，也支持 `kb_name/kb_id` | 分别取 `profile`、`found/covered/hardware_hit/signals` |
+| POST `/log_failure_event_result/log_semantic_profile` | 用已有资产标识构造请求，例如 `{"log_id":"LOG"}`，也支持 `kb_name/kb_id` | 取 `profile` |
 
 `match_cases.py` 的特征文件是脚本输入。手调 HTTP 时只提交对应接口的请求字段；时间窗、share、日志关键词等观测沿原有匹配流程使用。合法的空结果、未知码或缺失字段沿用各通道原有的取证和回退规则。
