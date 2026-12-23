@@ -32,8 +32,8 @@ import fixed_matching
 import match_cases
 import default_matching
 import baseline_matching
-from report_trace_counts import attach_trace_counts
-from report_logs import resolve_logs
+from report_trace_counts import attach_trace_counts, is_brpc
+from report_logs import resolve_logs, trace_lines
 from trace_plan import classification_fault, read_plan
 
 HISTORICAL_SOURCE = 'diag_case_library'
@@ -297,11 +297,8 @@ def _fault_observations(faults, log_dir, timings, peer_witnesses=None, software_
                 opener = gzip.open if source.suffix == '.gz' else open
                 with opener(source, 'rb') as stream, ExitStack() as stack:
                     outputs = {}
-                    for row in stream:
-                        fields = row.split(b'|', 7)
-                        if len(fields) != 8:
-                            continue
-                        for index in owners.get(fields[5].strip(), ()):
+                    for tid, row in trace_lines(stream, {}):
+                        for index in owners.get(tid, ()):
                             if index not in outputs:
                                 path = directories[index] / relative
                                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,7 +315,29 @@ def _fault_observations(faults, log_dir, timings, peer_witnesses=None, software_
             yield observations
 
 
-def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None, classifier_model=None, *, timings=None, evidence_groups=None):
+def label_report(payload, cases=None, log_dir=None, work_dir=None, api_base=None, classifier_model=None, *,
+                 timings=None, evidence_groups=None, anomaly_traces=None, source_directory=None, source_api=None):
+    """Resolve and restrict the logs before any classifier, rule or similarity scan."""
+    if anomaly_traces is not None:
+        ids = {tid for traces in anomaly_traces.values() for tid in traces}
+    elif evidence_groups:
+        ids = {tid for group in evidence_groups.values() for tid in group["trace_ids"]}
+    else:
+        # Manual/legacy drafts without a plan can only attest to their cited traces.
+        ids = {tid for fault in payload.get("faults") or [payload]
+               for tid in default_matching.software_evidence.anchors(fault)}
+    with resolve_logs(payload, source_directory, log_dir, source_api, ids, by_log=anomaly_traces) as (logs, audit):
+        if evidence_groups and audit and audit["source"] == "asset":
+            if any(g.get("log_id") and g["log_id"] not in audit["log_ids"] for g in evidence_groups.values()):
+                raise ValueError("自动分组所用日志与当前资产绑定不一致")
+        result = _label_report(payload, cases, logs, work_dir, api_base, classifier_model,
+                               timings=timings, evidence_groups=evidence_groups)
+        if audit and "label_matching" in result:
+            result["label_matching"]["log_source"] = audit
+        return result
+
+
+def _label_report(payload, cases, log_dir, work_dir, api_base, classifier_model, *, timings, evidence_groups):
     """Classify each fault from its own observations, with a report-wide audit record."""
     if timings is None:
         timings = ClassificationTimings()
@@ -458,19 +477,18 @@ def main(argv=None):
         if (plan or args.observations) and not (args.cases and args.log_dir):
             api = api or 'http://127.0.0.1:9772'
         groups = plan["groups"] if plan else None
-        ids = {tid for group in groups.values() for tid in group["trace_ids"]} if groups else {
-            tid for f in payload.get("faults") or [payload] for tid in default_matching.peer_activity.fault_trace_ids(f)}
         source_api = api if not args.cases or plan or args.observations else None
-        with resolve_logs(payload, args.data.parent, args.log_dir, source_api, ids) as (logs, audit):
-            if groups and audit and audit["source"] == "asset":
-                if any(g.get("log_id") and g["log_id"] not in audit["log_ids"] for g in groups.values()):
-                    raise ValueError("自动分组所用日志与当前资产绑定不一致")
-            labelled = label_report(payload, cases, logs, work, api, args.classifier_model,
-                                    timings=timings, evidence_groups=groups)
-            if plan and not labelled["label_matching"]["log_files"]:
-                raise ValueError("自动定界未读取到原始日志，请核对日志目录和取证范围")
-            if audit:
-                labelled["label_matching"]["log_source"] = audit
+        scope_plan = plan
+        if (not plan and not is_brpc(payload) and "trace_scope" in (payload.get("basic_info") or {})
+                and (args.data.parent / "trace-plan.json").is_file()):
+            scope_plan = read_plan(args.data.parent, payload)
+        if scope_plan and "anomaly_traces" not in scope_plan:
+            raise ValueError("旧取证计划缺少异常 Trace 清单，请重新运行 prepare_report.py")
+        labelled = label_report(payload, cases, args.log_dir, work, api, args.classifier_model,
+                                timings=timings, evidence_groups=groups, source_directory=args.data.parent,
+                                source_api=source_api, anomaly_traces=scope_plan["anomaly_traces"] if scope_plan else None)
+        if plan and not labelled["label_matching"]["log_files"]:
+            raise ValueError("自动定界未读取到原始日志，请核对日志目录和取证范围")
     except (ValueError, OSError) as error:
         timings.print_summary()
         parser.error(str(error))

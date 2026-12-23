@@ -627,6 +627,7 @@ class DefaultPolicyTests(unittest.TestCase):
                 manifest['files'][kind]={'path':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
             (assets/'manifest.json').write_text(json.dumps(manifest))
             data = report_data()
+            data['faults'][0]['evidence_traces'] = [{'trace_id': 'trace', 'kind': 'latency'}]
             data['faults'][0]['classification_fallback'] = HARDWARE_CLASSIFICATION
             (root/'draft.json').write_text(json.dumps(data));logs=root/'logs';logs.mkdir()
             (logs/'ds_client_1.INFO.log').write_text('2026-11-18T00:00:00 | I | access_recorder.cpp:12 | hostA | 1:2 | trace | cluster | totalUs=1000\n')

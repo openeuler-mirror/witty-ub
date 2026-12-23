@@ -39,6 +39,40 @@ def collect_events(evidence, request):
         page += 1
 
 
+def collect_latency_traces(evidence, request, selected_ids):
+    """Stage Top samples mix normal and slow requests and can omit slow-only traces."""
+    op = request["operation"]
+    seen = set()
+    total = None
+    page = 1
+    while True:
+        params = dict(request, is_anomalous=True, page_num=page, page_cnt=PAGE_SIZE,
+                      sort_fields=[{"field": key, "order": "asc"} for key in ("trace_id", "timestamp")])
+        snap = evidence.query(f"slow-scope-{op}-{page}", "/log_parse_result/list", params)
+        result = snap["response"]["result"]
+        if total is None:
+            total = result["total"]
+        batch = result["log_parse_results"]
+        if total != result["total"] or len(batch) != min(PAGE_SIZE, total - len(seen)):
+            raise ValueError(f"{op} 时延异常 Trace 分页不完整或数据已变化，请重新取证")
+        for row in batch:
+            stamp = (row.get("timestamp") or "").replace("T", " ")
+            trace = (row.get("trace_id") or "").strip()
+            if (row.get("is_anomalous") is not True or trace in ("", "-")
+                    or row["log_id"] not in selected_ids
+                    or (request.get("log_id") and row["log_id"] != request["log_id"])
+                    or (request.get("start_time") and stamp < request["start_time"])
+                    or (request.get("end_time") and (not stamp or stamp >= request["end_time"]))):
+                raise ValueError(f"{op} 时延异常 Trace 无效或超出请求范围")
+            if row["id"] in seen:
+                raise ValueError(f"{op} 时延异常 Trace 分页存在重复记录，请重新取证")
+            seen.add(row["id"])
+            yield row["log_id"], trace
+        if len(seen) == total:
+            return
+        page += 1
+
+
 def codes(row):
     return sorted(set(str(v) for v in row.get("status_code") or [] if str(v) not in ("", "0")))
 
@@ -113,8 +147,20 @@ def examples(rows):
     return list(picked.values())
 
 
-def build_plan(events, stages, scope, errors=None):
+def build_plan(events, stages, scope, errors=None, *, slow_traces=None):
     """Create a stable grouping and a reproducible primary, without inferred causal edges."""
+    # Keep the complete scan set independent of fault grouping and display limits.
+    by_log = defaultdict(set)
+    for event in events:
+        if codes(event) and event.get("trace_id") not in (None, "", "-"):
+            by_log[event["log_id"]].add(event["trace_id"])
+    slow_ids = defaultdict(set)
+    for op, pairs in (slow_traces or {}).items():
+        for log_id, tid in pairs:
+            by_log[log_id].add(tid)
+            slow_ids[op].add(tid)
+    if sum(map(len, by_log.values())) != len(set().union(*by_log.values())):
+        raise ValueError("多个日志来源含相同异常 Trace，请通过 --log-id 分别取证")
     ranked = []
     for ((priority, title), log_id, clusters), rows in groups(events):
         ids = sorted({r["trace_id"] for r in rows})
@@ -140,6 +186,8 @@ def build_plan(events, stages, scope, errors=None):
             if not bucket["fail_cnt"]:
                 continue
             top = sorted(bucket.get("top_traces") or [], key=lambda t: (-t["evidence_ms"], t["trace_id"]))
+            if slow_traces is not None:
+                top = [t for t in top if t["trace_id"] in slow_ids[op]]
             group = {r["trace_id"] for r in top}
             matches = [entry for entry in ranked if entry[0][0] < 4 and op in entry[2]["operations"]
                        and group.intersection(entry[2]["trace_ids"])]
@@ -166,7 +214,10 @@ def build_plan(events, stages, scope, errors=None):
         faults.append(dict(fault, id=identifier, role="primary" if i == 1 else "independent",
                            status="suspected", severity="P2" if i == 1 else "P3"))
         evidence[identifier] = audit
-    return {"scope": scope, "faults": faults, "groups": evidence}
+    plan = {"scope": scope, "faults": faults, "groups": evidence}
+    if slow_traces is not None:
+        plan["anomaly_traces"] = {key: sorted(ids) for key, ids in sorted(by_log.items())}
+    return plan
 
 
 def classification_fault(fault, group):
@@ -193,4 +244,15 @@ def read_plan(directory, payload):
                 or not isinstance(ids, list) or not all(isinstance(t, str) and t.strip() for t in ids)
                 or ids != sorted(set(ids)) or any(t["trace_id"] not in ids for t in fault["evidence_traces"])):
             raise ValueError("自动分组与故障主次或 Trace 不一致，请重新取证")
+    if "anomaly_traces" in plan:
+        sources = plan["anomaly_traces"]
+        if not isinstance(sources, dict) or any(
+                not isinstance(ids, list) or not all(isinstance(t, str) and t.strip() not in ("", "-") for t in ids)
+                or ids != sorted(set(ids)) for ids in sources.values()):
+            raise ValueError("异常 Trace 清单无效，请重新取证")
+        allowed = set().union(*sources.values())
+        for group in plan["groups"].values():
+            ids = sources.get(group["log_id"], []) if group.get("log_id") else allowed
+            if not set(group["trace_ids"]).issubset(ids):
+                raise ValueError("自动分组超出异常 Trace 清单，请重新取证")
     return plan

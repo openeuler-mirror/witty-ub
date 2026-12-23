@@ -10,6 +10,8 @@ python3 ../diagnostic-report-generation/scripts/generate_report.py \
   /path/draft.json /path/report.html --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}" --log-dir /path/raw_logs
 ```
 
+新 KVCache 报告使用 `diagnostic-report-generation` 生成的异常 Trace 清单。日志特征、语义轮廓、对端活动和软件规则仅使用通断异常或时延异常 Trace 的日志。不要把未过滤的全量日志或旧语义轮廓另行补入分类。没有自动计划的离线草稿需在 `evidence_traces` 中提供异常 Trace ID。
+
 此命令提取日志观测，使用模型声明的特征表示做报告级分类，同时计算全特征余弦 K4 并渲染报告。
 在线生成默认从 API 读取已确认案例用于报告展示，K4 使用其中已验证闭环的案例。地址由 `--api-base` 或环境变量 `WITTY_API_BASE` 提供。
 离线复现时，`--cases` 可指定固定候选。省略候选和地址时使用当前发布的参考库，无发布版本时使用内置资源。

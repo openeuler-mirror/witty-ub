@@ -20,13 +20,14 @@ class ReportArchivesTest(unittest.TestCase):
         (self.root / "file_upload").mkdir()
         self.archive = self.root / "file_upload/demo.zip"
         self.payload = {"basic_info": {"kb_id": "kb", "trace_scope": {}}}
+        self.record = b"2026-01-01T00:00:00 | E | src | ip | pid | t | cluster | data\n"
         self.row = dict(id="demo", file_path=str(self.archive))
         lookup = patch.object(report_logs, "_lookup", return_value=[self.row])
         lookup.start()
         self.addCleanup(lookup.stop)
         with zipfile.ZipFile(self.archive, "w") as z:
-            z.writestr("pod/a.log", "data")
-            z.writestr("pod/b.log.gz", gzip.compress(b"second"))
+            z.writestr("pod/a.log", self.record)
+            z.writestr("pod/b.log.gz", gzip.compress(self.record))
             z.writestr("pod/config.ini", "skip")
 
     def logs(self):
@@ -37,8 +38,8 @@ class ReportArchivesTest(unittest.TestCase):
         self.archive = Path(self.row["file_path"])
         with self.logs() as (path, audit):
             self.assertEqual(audit["log_ids"], ["demo"])
-            self.assertEqual((path / "pod/a.log").read_text(), "data")
-            self.assertEqual(gzip.decompress((path / "pod/b.log.gz").read_bytes()), b"second")
+            self.assertEqual((path / "pod/a.log").read_bytes(), self.record)
+            self.assertEqual(gzip.decompress((path / "pod/b.log.gz").read_bytes()), self.record)
             self.assertFalse((path / "pod/config.ini").exists())
         self.assertFalse(path.exists())
         self.assertTrue(self.archive.exists())
@@ -46,15 +47,17 @@ class ReportArchivesTest(unittest.TestCase):
     def test_read_only_shared_preprocessing(self):
         cache = self.root / "report-logs/demo"
         (cache / "logs").mkdir(parents=True)
-        (cache / "logs/mixed.txt_split_access.log").write_text("split")
+        (cache / "logs/mixed.txt_split_access.log").write_bytes(self.record)
         (cache / "revision").write_text("ready")
         with patch("report_archives.build_opener") as opener, patch.dict(os.environ, WITTY_DIR=str(self.root)):
             response = io.BytesIO(b'{"revision":"ready"}')
             response.status = 200
             opener.return_value.open.return_value = response
             with self.logs() as (path, _):
-                self.assertEqual(path, cache / "logs")
-            self.assertTrue(path.exists())
+                self.assertNotEqual(path, cache / "logs")
+                self.assertEqual((path / "mixed.txt_split_access.log").read_bytes(), self.record)
+            self.assertFalse(path.exists())
+            self.assertTrue((cache / "logs").exists())
             self.assertIn("local=1", opener.return_value.open.call_args.args[0])
             response = io.BytesIO(b'{"revision":"old"}')
             response.status = 200
@@ -67,14 +70,14 @@ class ReportArchivesTest(unittest.TestCase):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
             member = tarfile.TarInfo("pod/mixed.txt_split_runtime.log")
-            member.size = 4
-            tar.addfile(member, io.BytesIO(b"data"))
+            member.size = len(self.record)
+            tar.addfile(member, io.BytesIO(self.record))
         with patch("report_archives.build_opener") as opener, patch.dict(os.environ, WITTY_REMOTE_UPLOADS="1"):
             response = io.BytesIO(buf.getvalue())
             response.status = 200
             opener.return_value.open.return_value = response
             with self.logs() as (path, _):
-                self.assertEqual((path / "pod/mixed.txt_split_runtime.log").read_text(), "data")
+                self.assertEqual((path / "pod/mixed.txt_split_runtime.log").read_bytes(), self.record)
             self.assertFalse(path.exists())
             self.assertEqual(opener.return_value.open.call_args.args[0],
                              "http://backend/case_library/report_logs/demo?kb_id=kb&local=0")

@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,40 @@ def event(i, code="1004", stamp="2026-01-01 00:00:00", cluster="c", log="a"):
 
 
 class PlanTest(unittest.TestCase):
+    def test_collect_all_slow_traces_and_deduplicate_across_channels(self):
+        rows = [dict(id=str(i), log_id="a", trace_id=f"trace-{i}", is_anomalous=True)
+                for i in (1, 2, 3)]
+        request = dict(kb_id="kb", log_id="a", operation="GET")
+
+        def query(url, params, timeout):
+            self.assertTrue(url.endswith("/log_parse_result/list"))
+            self.assertTrue(params["is_anomalous"])
+            self.assertEqual({key: params[key] for key in request}, request)
+            offset = (params["page_num"] - 1) * params["page_cnt"]
+            return {"code": 200, "result": {"total": 3, "log_parse_results": rows[offset:offset + 2]}}
+
+        with TemporaryDirectory() as folder, patch.object(trace_plan, "PAGE_SIZE", 2), \
+                patch.object(prepare_report, "_http_json", side_effect=query) as http:
+            evidence = prepare_report.Evidence(Path(folder), "http://backend")
+            slow = set(trace_plan.collect_latency_traces(evidence, request, {"a"}))
+            self.assertEqual(http.call_count, 2)
+        bucket = dict(key="query_meta", name="查询", fail_cnt=3,
+                      top_traces=[dict(trace_id=t, evidence_ms=9) for t in ("trace-1", "normal")])
+        plan = trace_plan.build_plan([event(1), event(4)], {"GET": {"items": [bucket]}},
+                                     request, slow_traces={"GET": slow})
+        self.assertEqual(plan["anomaly_traces"], {"a": ["trace-1", "trace-2", "trace-3", "trace-4"]})
+        self.assertEqual(plan["groups"]["F01"]["trace_ids"], ["trace-1", "trace-4"])
+
+    def test_reject_incomplete_or_unscoped_slow_pages(self):
+        row = dict(id="1", log_id="a", trace_id="slow", is_anomalous=True)
+        for batch in ([row], [row, row], [row, dict(row, id="2", is_anomalous=False)],
+                      [row, dict(row, id="2", log_id="other")]):
+            result = {"total": 2, "log_parse_results": batch}
+            with TemporaryDirectory() as folder, patch.object(prepare_report, "_http_json",
+                    return_value={"code": 200, "result": result}), self.assertRaises(ValueError):
+                list(trace_plan.collect_latency_traces(prepare_report.Evidence(Path(folder), "http://backend"),
+                                                       {"operation": "SET"}, {"a"}))
+
     def test_pagination_and_stable_grouping(self):
         events = [event(i) for i in range(8)] + [event(9, "1006")]
         scope = dict(kb_id="kb", log_id="a", operation="GET")
@@ -125,31 +160,62 @@ class LogSourceTest(unittest.TestCase):
             data = {"basic_info": {"kb_id": "kb", "trace_scope": {"source_log_ids": ["a"]}}}
             files = [dict(id=i, kb_id="kb", log_type="KVCache", file_path=str(root / i)) for i in ("a", "b")]
             (root / "a").mkdir()
-            (root / "a/access.log").write_text("ok")
+            text = "2026-01-01T00:00:00 | E | src | ip | pid | t | cluster | ok\n"
+            (root / "a/access.log").write_text(text)
             response = {"code": 200, "result": {"total": 2, "log_files": files}}
             with patch.object(prepare_report, "_http_json", return_value=response) as query:
                 prepare_report.list_files(prepare_report.Evidence(root, "http://backend"), "kb")
                 (root / "scope.json").write_text("{}")
-                with report_logs.resolve_logs(data, root, None, "http://backend", set()) as (logs, audit):
-                    self.assertEqual(logs, root / "a")
+                with report_logs.resolve_logs(data, root, None, "http://backend", {"t"}) as (logs, audit):
+                    self.assertEqual((logs / "access.log").read_text(), text)
                     self.assertEqual(audit["log_ids"], ["a"])
                 self.assertTrue(query.call_args.args[0].endswith("/log_file/list/kb"))
                 files[0]["file_path"] = "/changed"
                 with self.assertRaisesRegex(ValueError, "变化"):
-                    with report_logs.resolve_logs(data, root, None, "http://backend", set()):
+                    with report_logs.resolve_logs(data, root, None, "http://backend", {"t"}):
                         pass
 
     def test_multiple_sources_do_not_include_other_files(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             for name in ["a.log", "b.log", "other.log"]:
-                (root / name).write_text(name)
+                (root / name).write_text("".join(
+                    f"2026-01-01T00:00:00 | E | src | ip | pid | {tid} | cluster | {name}\n"
+                    for tid in ["t", "other"]))
             rows = [dict(id=x, file_path=str(root / (x + ".log"))) for x in ("a", "b")]
             data = {"basic_info": {"kb_id": "kb", "trace_scope": {}}}
             with patch.object(report_logs, "_lookup", return_value=rows):
-                with report_logs.resolve_logs(data, root, None, "http://backend", set()) as (logs, _):
-                    self.assertEqual(sorted(f.read_text() for f in logs.rglob("*.log")), ["a.log", "b.log"])
+                with report_logs.resolve_logs(data, root, None, "http://backend", {"t", "other"},
+                                              by_log={"a": ["t"], "b": ["other"]}) as (logs, audit):
+                    self.assertEqual(audit["trace_filter"], {"requested": 2, "matched": 2})
+                    self.assertEqual({f.name: f.read_text().split("|")[5].strip()
+                                      for f in logs.rglob("*.log")}, {"a.log": "t", "b.log": "other"})
+                    self.assertTrue(all(len(f.read_text().splitlines()) == 1 for f in logs.rglob("*.log")))
                 self.assertFalse(logs.exists())
+
+    def test_explicit_logs_restrict_all_scans_and_keep_continuations(self):
+        import generate_report
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = {"basic_info": {"kb_id": "kb", "trace_scope": {}},
+                    "faults": [{"id": "F01", "evidence_traces": [{"trace_id": "err"}]}]}
+            def row(tid, text):
+                return f"2026-01-01T00:00:00 | E | src | ip | pid | {tid} | cluster | {text}\n"
+            kept = row("err", "failure") + "continued\n" + row("slow", "slow only")
+            content = kept + row("normal", "mentions err and slow") + row("-", "unbound")
+            path = root / "access.log.gz"
+            path.write_bytes(gzip.compress(content.encode()))
+            def capture(payload, cases, logs, *args, **kwargs):
+                self.assertEqual(gzip.decompress((logs / path.name).read_bytes()).decode(), kept)
+                return {"label_matching": {}}
+            with patch.object(generate_report, "_label_report", side_effect=capture):
+                result = generate_report.label_report(data, log_dir=root, anomaly_traces={"a": ["slow", "err"]})
+                audit = result["label_matching"]["log_source"]
+                self.assertEqual(audit["trace_filter"], {"requested": 2, "matched": 2})
+                for ids in ([], ["missing"]):
+                    with self.assertRaisesRegex(ValueError, "异常 Trace"):
+                        generate_report.label_report(data, log_dir=root, anomaly_traces={"a": ids})
+            self.assertEqual(gzip.decompress(path.read_bytes()).decode(), content)
 
     def test_operation_and_half_open_window(self):
         with TemporaryDirectory() as folder:
