@@ -4,8 +4,7 @@
 解析期由 ``KVCacheLogParseWorker`` 把窗口内的 mami 事实落入
 ``mami_fault_event`` / ``mami_scan_summary``（见
 ``database/managers/mami_fault_event.py``）；本模块只做**读取与汇总**，不做任何
-加权/判断 —— 是否据此对候选加分由检索脚本（case-matching 的 ``MAMI_*`` 通道）
-决定。
+加权/判断 —— 解析模板已清空，本通道恒不产出事件，汇总仅作事实查询。
 
 返回的 ``covered`` 为三态事实（来自解析期）：
   - ``True``  ：故障窗口由失败 trace 界定；
