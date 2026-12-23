@@ -455,5 +455,7 @@ bash manage.sh
 
 ## 故障分类器与自动重训
 
+升级时请重新构建或拉取同一版本的前后端镜像。使用 Compose 时请加 `--build` 重新构建。`deploy_witty.sh` 在替换容器前检查异常 Trace 筛选和内置参考库，自动选择镜像时会跳过不兼容的缓存，显式指定旧镜像时会停止部署。
+
 后端和 Agent 统一读取 `/var/witty-ub/fault_classifier/` 的已发布权重。
 训练依赖、升级保留规则、跨机器共享目录及验证方式见[分类器部署说明](../CLASSIFIER_RUNTIME.md)。

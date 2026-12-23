@@ -11,10 +11,14 @@ from prepare_domain_component_loo import file_sha, read_gzip
 import default_matching as runtime
 
 
+def archive_name(source):
+    return source.get('archive_name', Path(source['source_id']).name)
+
+
 def archive_classifier_reuse(archive, sources, model, model_sha):
     """Derive the original deployment's reuse baseline from the frozen report archive."""
     metadata = model['metadata']
-    by_name = {Path(source['source_id']).name: source for source in sources}
+    by_name = {archive_name(source): source for source in sources}
     training_names = set(metadata['training_source_ids'])
     if len(by_name) != len(sources) or set(by_name) != training_names:
         return None
@@ -60,7 +64,7 @@ def package(assets, archive, observations):
         raise ValueError('Empty or duplicate frozen report inventory')
     bank = runtime.asset('cosine_bank', assets)
     reference_ids = {case['source_id'] for case in bank['cases']}
-    references = {Path(s['source_id']).name: s for s in bank['sources'] if s['source_id'] in reference_ids}
+    references = {archive_name(s): s for s in bank['sources'] if s['source_id'] in reference_ids}
     if len(references) != len(reference_ids):
         raise ValueError('Missing or ambiguous K4 reference sources')
     sources = []
@@ -89,6 +93,7 @@ def package(assets, archive, observations):
                 identity.update(reference['identity'])
             sources.append({
                 'source_id': reference['source_id'] if reference else name,
+                'archive_name': name,
                 'identity': sorted(identity),
                 'report_observation_key': key,
                 'report_observation_fingerprint': runtime.digest(runtime.fixed_matching.extract_report(payload)[:2]),

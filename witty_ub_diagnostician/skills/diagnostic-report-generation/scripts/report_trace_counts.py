@@ -10,11 +10,16 @@ ENDPOINT = "/stats/report_trace_counts"
 COUNT_FIELDS = ("total_trace_cnt", "fault_trace_cnt", "latency_anomaly_trace_cnt", "overlap_trace_cnt")
 
 
-def report_scope(data):
+def is_brpc(data):
     basic = data.get("basic_info") or {}
     report = data.get("report") or {}
-    if any(str(part.get("fault_type")).lower() == "brpc" or part.get("batch_id")
-           for part in (data, report, basic)):
+    return any(str(part.get("fault_type")).lower() == "brpc" or part.get("batch_id")
+               for part in (data, report, basic))
+
+
+def report_scope(data):
+    basic = data.get("basic_info") or {}
+    if is_brpc(data):
         return None
     if "trace_scope" in basic:
         # An empty explicit scope means the entire KB. Only the user's requested

@@ -92,7 +92,7 @@ def extract(source, target, stream=None):
 
 
 def sources(rows, kb_id, api_base, scratch):
-    paths = []
+    paths = {}
     prepared = set()
     for index, row in enumerate(rows):
         path = Path(row.get("file_path") or "")
@@ -110,5 +110,5 @@ def sources(rows, kb_id, api_base, scratch):
             path = unpacked
         elif not os.access(path, os.R_OK):
             raise ValueError(f"日志 {row['id']} 的本地路径不可读，请同路径挂载原始日志或提供 --log-dir")
-        paths.append(path.resolve())
-    return sorted(set(paths)), prepared
+        paths[row["id"]] = path.resolve()
+    return paths, prepared

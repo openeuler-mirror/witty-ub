@@ -696,7 +696,7 @@ fi
 # Check cached tags too. Never stop a working container for an old image.
 has_report_runtime() {
     docker run --rm --network none --entrypoint /bin/bash "$1" \
-        /usr/local/bin/verify_report_runtime.sh --report-cache-v1 "$ROLE"
+        /usr/local/bin/verify_report_runtime.sh --report-runtime-v2 "$ROLE"
 }
 
 # Step 1: 检查/拉取镜像

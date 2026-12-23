@@ -17,7 +17,7 @@
     scripts/
     assets/default_label_policy/
       numeric_classifier.json.gz       # 内置 537 份全量报告训练的合并特征权重
-      cosine_bank.json.gz              # 537 份报告观测，含 486 个来源的 K4 参考案例
+      cosine_bank.json.gz              # 537 份报告观测，577 条有组件标签的闭环案例
       manifest.json
   fault_classifier/                    # 运行数据，普通升级保留
     active.json                        # 当前发布版本
@@ -36,7 +36,16 @@
 修改报告目录 `WITTY_REPORT_DIR` 不会改变部署启动器明确指定的模型目录。
 `WITTY_CASE_MATCHING_DIR` 用于指定后端提取代码及初始资源目录，通常无需修改。
 
-源码部署直接读取仓库中的 case-matching 资源。RPM 安装助手校验包内权重、参考库及提取器。容器镜像构建也会校验后端与 Agent 各自打包的资源。三个部署方式共享相同的内置模型 `all-context-v2-full-537-family-weighted-v1`。使用 `Dockerfile.rpm` 时，RPM 仓需提供包含该运行时的新版后端包。
+源码部署直接读取仓库中的 case-matching 资源。RPM 安装助手校验包内权重、参考库及提取器。三种部署方式共享相同的内置模型 `all-context-v2-full-537-family-weighted-v1`。
+
+源码部署复制 Agent 后和容器构建时都会检查内置参考库、首次导入期间的案例选择，以及按日志合并时延异常和故障 Trace 的能力。后端还会核对仓库内置报告压缩包与参考库清单中的 SHA-256。可在仓库根目录单独运行检查，无需连接数据库或启动服务。
+
+```bash
+python3 -BS witty_ub_diagnostician/skills/diagnostic-report-generation/scripts/verify_runtime.py \
+    --archive data/builtin-reports/builtin-diagnostic-reports.zip
+```
+
+`Dockerfile.rpm` 从当前源码覆盖镜像中的报告脚本、分类器资源和内置报告压缩包，然后校验最终文件。基础 RPM 仍需支持分类器状态查询、异常 Trace 查询和报告日志接口。直接安装 RPM 时仍需使用包含最新资源的包。
 
 源码部署在启动时创建运行目录并赋予部署用户写权限；nohup 与 systemd 使用相同路径。
 Agent 的报告根目录也与后端统一为 `/var/witty-ub/reports`，可以同时为两端设置 `WITTY_REPORT_DIR` 覆盖。
@@ -87,6 +96,11 @@ WITTY_CLASSIFIER_MODEL_DIR=/mnt/witty-classifier
 或为同名卷配置共享存储驱动。没有共享目录时，另一台机器上的 Agent 无法读取后端新训练的权重。
 
 ## 验证
+
+首次启动且尚无已发布版本时，在线报告在案例库为空（`idle`）或预置报告导入中（`importing`）使用内置快照完成分类。
+此时 `label_matching.feature_usage.case_source` 为 `packaged_snapshot`，不会生成指向尚未导入案例的链接。
+导入完成后，报告从 API 读取已确认案例，以报告内容哈希关联完整向量。即使案例 UUID 重新生成，也能在后台发布之前使用内置向量。
+已有发布版本的服务重启时继续使用该版本。
 
 `GET /diag_case_library/classifier/status` 查看状态和版本；案例库顶部显示同一状态。
 训练完成后检查 `active.json` 指向的版本目录；生成报告的 `label_matching.decision.model_id`

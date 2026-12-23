@@ -30,6 +30,8 @@ def sample(item):
 
 
 def test_archive_has_verified_observations_for_every_report():
+    from latency.services.report_import import derive_report_id
+
     rt = module.runtime()
     archive = Path(__file__).resolve().parents[4] / 'data/builtin-reports/builtin-diagnostic-reports.zip'
     entry = json.loads((rt.ASSETS/'manifest.json').read_bytes())['files']['cosine_bank']
@@ -46,6 +48,9 @@ def test_archive_has_verified_observations_for_every_report():
             key = rt.report_observation_key(report)
             assert key not in keys
             keys.add(key)
+            report_id, _ = derive_report_id(name, report)
+            assert observations[key]['source_id'] == 'report:' + report_id
+            assert observations[key]['archive_name'] == Path(name).name
             sample = module.packaged_sample(report, rt, observations)
             assert sample['observation_source'] == 'packaged_report_snapshot'
             assert any(v for k, v in sample['vector'].items() if k.startswith('mined2:numeric_units:'))
@@ -57,7 +62,7 @@ def test_publish_reuses_bundled_weights_only_for_matching_corpus(tmp_path, monke
     rt = module.runtime()
     archive = Path(__file__).resolve().parents[4] / 'data/builtin-reports/builtin-diagnostic-reports.zip'
     bank = rt.asset('cosine_bank', rt.ASSETS)
-    sources = {Path(source['source_id']).name: source for source in bank['sources']}
+    sources = {source['archive_name']: source for source in bank['sources']}
     managed = {identity for source in sources.values() for identity in source['identity']}
     additions = []
     with ZipFile(archive) as reports:

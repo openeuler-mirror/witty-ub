@@ -808,6 +808,18 @@ def case_envelopes(matches: list[dict]) -> list[dict]:
     return envelopes
 
 
+def initial_import(api_base: str) -> bool:
+    """Detect a partial first import without requiring a newer API on older servers."""
+    try:
+        response = _http_json(api_base.rstrip("/") + "/diag_case_library/classifier/status", None, 5)
+    except (OSError, ValueError):
+        return False
+    state = response.get("result") or {}
+    return state.get("status") == "importing" or (
+        state.get("status") == "idle" and state.get("confirmed_case_count") == 0
+    )
+
+
 def fetch_report_cases(api_base: str, timeout: int = 30) -> list[dict]:
     """Retrieve confirmed historical cases across knowledge bases for report matching."""
     try:

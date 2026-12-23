@@ -33,6 +33,9 @@ class PrepareReportTests(unittest.TestCase):
                 result = {"total": 2, "log_files": [
                     {"id": id_, "name": id_, "log_type": "KVCache", "overall_status": "successful"}
                     for id_ in ("a", "b")]}
+            elif url.endswith("/log_parse_result/list"):
+                self.assertTrue(body["is_anomalous"])
+                result = {"total": 0, "log_parse_results": []}
             elif url.endswith("/heatmap"):
                 result = {"items": [{"window_start": "2026-07-17 03:12:00", "fault_trace_cnt": 5}]}
             elif url.endswith("/stages"):

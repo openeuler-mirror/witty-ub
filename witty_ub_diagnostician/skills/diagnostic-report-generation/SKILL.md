@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: witty-ub-diagnostician
-  version: "2.8"
+  version: "2.9"
   keywords: [诊断报告, 定界报告, 定界文档, report, HTML报告, 推理链, 故障传播, 源码分析, 统计分析, 知识库匹配, 工作追踪, brpc, ubsocket, umq, urma]
 allowed-tools: >
   Bash(curl:*) Bash(cd:*) Bash(python3:*)
@@ -48,7 +48,8 @@ python3 "$scripts/prepare_report.py" "$kb_id" "$work"
 - `basic_info.trace_scope` 记录用户要求的范围：单次上传填 `{"source_log_ids":["本次上传的日志ID"]}`，全库填 `{}`。仅用户限定时加 `operation`、`start_time`、`end_time`（左闭右开）。故障高峰时段另作证据。
 - 有准确起止时间时按页提取错误分布；全库一页收全非空桶时按实际边界取有界快照。有界、同操作、可限定单文件时也取 AVG/P99.99，两份均为单桶才写卡片。GET/SET 保留独立范围和分母。仅用 `error_features.py` / `latency_features.py` 提取同范围快照，固定取证已完成的直接复用。多故障按范围取 `error-features-GET.json` 等，需按码拆分时可给 `error-series-GET.json` 中的 series 加 codes 再运行提取器。“待判定”结合 trace 确认。
 - 自动分组先区分日志来源、集群和异常表现，同组事件间隔超过 180 秒另起一组。GET/SET 的统计仍分别提取。按直接传输异常、一般请求错误、对象未命中、连接重建、独立时延桶排序。仅有建链错误 1009 时与一般请求错误同级。同级先比较去重 Trace 数，再按时间及固定键排序。F01 为主故障，其余分组单独列出，不据此推断因果。按实际证据补充关系及处置建议。分组可能是同一根因的多个表现。
-- 分类扫描使用组内 Trace 集合，报告每组只展示最多 5 条。原始日志路径由资产库和用户限定的日志 ID 确定。快照过期须换新工作目录采集。证据不足时如实说明。[多故障分诊与计数](references/REPORT_DETAILS.md)
+- KVCache 分类只读取通断异常与时延异常 Trace 的并集。取证脚本按日志来源在 `trace-plan.json` 的 `anomaly_traces` 保存去重 ID，通断取完整非零错误事件，时延取 `/log_parse_result/list` 中 `is_anomalous=true` 的全部分页。阶段 Top 和每组最多 5 条展示样本不能替代这份清单。旧计划缺清单时在同范围重新运行 `prepare_report.py`。
+- 资产日志与显式 `--log-dir` 都先筛选异常 Trace，再做分类特征提取、相似度匹配、节点通信和软件规则复核。多故障在筛选后按组切分。核对 `label_matching.log_source.trace_filter` 中的 `requested` 和 `matched`，未覆盖的 Trace 需说明缺口。报告统计、分母和异常率仍用原始取证范围。[多故障分诊与计数](references/REPORT_DETAILS.md)
 - `fault_type=brpc` 时，`basic_info` 取自 `brpc_diag_batch`，`conclusion.fault_function` 取自 `brpc_diag_node`，其余观测用于分类。`statistics` 取 `GET /brpc-diagnosis/batch/{batch_id}/summary`（components → top_pods / top_failure_modes → peak_window），全库用 `GET /brpc-diagnosis/knowledge/{kb_id}/summary`，可省略 `top_hosts`。
 
 取证脚本在终端返回 `evidence-summary.json` 的内容。按 GET/SET 读取归因样本分母及异常标记数、错误码、热点、代表 trace 完整 ID、日志摘录与原始快照相对路径。写结论前必须核对两项口径：

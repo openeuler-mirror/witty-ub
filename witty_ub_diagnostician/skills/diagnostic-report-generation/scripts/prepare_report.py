@@ -199,8 +199,10 @@ def collect(evidence, args):
     operations = [args.operation] if args.operation else ["GET", "SET"]
     events = []
     stages = {}
+    slow_traces = {}
     for operation in operations:
         request = {**scope, "operation": operation}
+        slow_traces[operation] = set(trace_plan.collect_latency_traces(evidence, request, selected_ids))
         with evidence.optional():
             stages[operation], table = collect_stages(evidence, request)
             tables.append(table)
@@ -270,7 +272,7 @@ def collect(evidence, args):
     save(base_path, collected)
     errors = {op: json.loads(path.read_text(encoding="utf-8")) for op in operations
               if (path := evidence.directory / f"error-features-{op}.json").exists()}
-    plan = trace_plan.build_plan(events, stages, {"kb_id": kb_id, **trace_scope}, errors)
+    plan = trace_plan.build_plan(events, stages, {"kb_id": kb_id, **trace_scope}, errors, slow_traces=slow_traces)
     save(evidence.directory / "trace-plan.json", plan)
     if plan["faults"]:
         print(f"自动分组 {len(plan['faults'])} 项，主故障 F01；分类时使用 --auto-observations")
