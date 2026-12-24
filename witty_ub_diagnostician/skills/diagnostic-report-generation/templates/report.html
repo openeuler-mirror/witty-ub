@@ -126,10 +126,11 @@ html { -webkit-text-size-adjust: 100%; }
 .donut-legend .lg-pct { font-family: var(--font-mono); font-weight: 700; color: var(--gray-800); flex-shrink: 0; }
 
 /* Time hotspot mini bar chart */
-.tchart { display: flex; align-items: stretch; gap: 8px; }
-.tcol { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+.tchart { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; }
+.tchart-date { margin-left: 8px; font: 11px var(--font-mono); color: var(--gray-600); }
+.tcol { flex: 1 0 44px; min-width: max-content; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
 .tbadge { font-size: 10px; font-weight: 700; line-height: 1; color: var(--white); background: var(--danger); border-radius: 999px; padding: 3px 8px; margin-bottom: 5px; white-space: nowrap; }
-.tval { font-size: 11px; font-family: var(--font-mono); font-weight: 600; color: var(--gray-600); margin-bottom: 5px; line-height: 1; }
+.tval { font-size: 11px; font-family: var(--font-mono); font-weight: 600; color: var(--gray-600); margin-bottom: 5px; line-height: 1; white-space: nowrap; }
 .tcol.spike .tval { color: var(--danger); }
 .tbar-wrap { position: relative; width: 100%; height: 120px; display: flex; align-items: flex-end; justify-content: center; }
 .tbar { width: 68%; max-width: 44px; min-height: 5px; max-height: 100%; border-radius: 4px 4px 0 0; background: var(--gray-200); transition: background-color var(--dur) var(--ease); }
@@ -139,7 +140,10 @@ html { -webkit-text-size-adjust: 100%; }
 .tbar.h3 { background: var(--brand); }
 .tbar.h4 { background: var(--danger); }
 .tcol.spike .tbar { box-shadow: 0 0 0 2px var(--danger-pale); }
-.taxis { flex: 0 0 64px; align-items: stretch; }
+.taxis { flex: 0 0 84px; align-items: stretch; }
+@media screen {
+  .taxis { position: sticky; left: 0; z-index: 1; background: var(--card); }
+}
 .taxis-plot { position: relative; height: 120px; }
 .taxis-plot::before { content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: 1px; background: linear-gradient(to top, var(--gray-300) 0% 40%, transparent 40% 52%, var(--gray-300) 52% 100%); }
 .taxis-tick { position: absolute; right: 7px; transform: translateY(50%); font: 9px/1 var(--font-mono); color: var(--gray-600); white-space: nowrap; }
@@ -847,6 +851,7 @@ body {  font-family: var(--font-sans);
 .lg-independent { border-top:2px dotted #b6c0cc; }
 .lg-correlated { border-top:2px dashed #F59E0B; }
 /* action plan */
+.ap-empty { color:var(--t-muted); text-align:center; padding:12px 0; }
 .ap-table td { vertical-align:top; line-height:1.6; }
 .ap-action { font-weight:650; color:var(--ink); }
 .ap-dep { color:#8C959F; font-size:12px; }
@@ -1034,6 +1039,9 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
   .hero-metrics { border-color: var(--border); background: var(--border); }
   .hero-metric { background: #fff; }
   .section-header { break-after: avoid; page-break-after: avoid; }
+  .tchart { flex-wrap: wrap; overflow: visible; gap: 12px 4px; }
+  .tcol { break-inside: avoid; }
+  .tval { font-size: 10px; }
   .conclusion-card, .donut-card, .pnode { break-inside: avoid; }
   .kb-match-card { break-inside: avoid; page-break-inside: avoid; }
   .chain-node, .stage-row { break-inside: avoid; }
@@ -1137,7 +1145,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
   </div>
 </div>
 <div class="report-nav-wrap"><nav class="report-nav" aria-label="报告章节导航">
-  <a href="#overview">基础信息</a><a href="#summary">事件摘要</a>{% if is_multi %}<a href="#roster">故障清单</a>{% endif %}{% if acts %}<a href="#actionplan">处置计划</a>{% endif %}<a href="#statistics">统计分析</a><a href="#faults">故障档案</a><a href="#workflow">工作追踪</a>
+  <a href="#overview">基础信息</a><a href="#summary">事件摘要</a>{% if is_multi %}<a href="#roster">故障清单</a>{% endif %}<a href="#actionplan">处置计划</a><a href="#statistics">统计分析</a><a href="#faults">故障档案</a><a href="#workflow">工作追踪</a>
 </nav></div>
 <div class="container">
 {# ================= Fault-scoped block macros ================= #}
@@ -1783,31 +1791,49 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {% endif %}
 
 <!-- SECTION 4: 综合处置计划 -->
-{% if acts %}
 <div class="section" id="actionplan">
   <div class="section-header">
     {% set sec_ns.n = sec_ns.n + 1 %}<span class="section-num">{{ '%02d' % sec_ns.n }}</span>
     <span class="section-title" data-subtitle="跨故障措施合并、去重与排序；一条措施可关联多个故障">综合处置计划</span>
   </div>
   <div class="section-body">
+    {% if acts %}
+    {% set from_solution = acts[0].solution_term is defined %}
     <table class="ap-table">
-      <thead><tr><th>优先级</th><th>关联故障</th><th>处置操作</th><th>前置依赖</th><th>预期效果</th><th>验证标准</th></tr></thead>
+      <thead><tr>
+        <th>{{ '措施类型' if from_solution else '优先级' }}</th><th>关联故障</th><th>处置操作</th>
+        {% if not from_solution %}<th>前置依赖</th><th>预期效果</th><th>验证标准</th>{% endif %}
+      </tr></thead>
       <tbody>
       {% for a in acts %}
       <tr>
-        <td><span class="chip chip-pri-{{ a.priority }}">{{ a.priority }}</span></td>
-        <td class="ap-faults">{% for fid in a.fault_ids %}{% set fr = namespace(role='independent') %}{% for ff in fault_list %}{% if ff.id == fid %}{% set fr.role = ff.role %}{% endif %}{% endfor %}<a class="fault-id-chip sm role-{{ fr.role }}" href="#fault-{{ fid }}">{{ fid }}</a> {% endfor %}</td>
+        <td>
+          {% if from_solution %}{{ a.solution_term }}
+          {% elif a.priority is defined and a.priority is not none %}
+          <span class="chip chip-pri-{{ a.priority }}">{{ a.priority }}</span>
+          {% else %}—{% endif %}
+        </td>
+        <td class="ap-faults">
+          {% for fid in a.fault_ids or [] %}
+          {% set linked = fault_list | selectattr('id', 'equalto', fid) | first %}
+          <a class="fault-id-chip sm role-{{ linked.role if linked else 'independent' }}" href="#fault-{{ fid }}">{{ fid }}</a>
+          {% else %}—{% endfor %}
+        </td>
         <td class="ap-action">{{ a.action }}</td>
+        {% if not from_solution %}
         <td class="ap-dep">{{ a.depends_on or '—' }}</td>
         <td>{{ a.expected_effect or '—' }}</td>
         <td>{{ a.verify or '—' }}</td>
+        {% endif %}
       </tr>
       {% endfor %}
       </tbody>
     </table>
+    {% else %}
+    <div class="ap-empty">当前无建议的处置措施</div>
+    {% endif %}
   </div>
 </div>
-{% endif %}
 
 
 
@@ -1897,7 +1923,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     </svg>
     {%- endmacro %}
     <div class="stat-block">
-      <h4>时间热点分布{% if statistics.heatmap_metric == 'latency' %}<span style="font-weight:400;color:var(--gray-400);font-size:11px;"> — 各时段 P99 时延</span>{% endif %}</h4>
+      <h4>时间热点分布{% if chart.date %}<span class="tchart-date">{{ chart.date }}</span>{% endif %}{% if statistics.heatmap_metric == 'latency' %}<span style="font-weight:400;color:var(--gray-400);font-size:11px;"> — 各时段 P99 时延</span>{% endif %}</h4>
       <div class="tchart{% if chart.axis %} has-break{% endif %}">
         {% if chart.axis %}
         <div class="tcol taxis" aria-label="断轴刻度">
@@ -1905,16 +1931,16 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
             {% for pos, label in chart.axis.ticks %}<span class="taxis-tick" style="bottom: {{ pos }}%;">{{ label }}</span>{% endfor %}
             {{ time_axis_break() }}
           </div>
-          <span class="ttime" aria-hidden="true">&nbsp;</span>
+          <span class="ttime" aria-hidden="true">{% if chart.show_dates %}<br>{% endif %}&nbsp;</span>
         </div>
         {% endif %}
         {% for item in chart.slots %}
         {% set slot = item.slot %}
-        <div class="tcol{% if slot.spike %} spike{% endif %}">
+        <div class="tcol{% if slot.spike %} spike{% endif %}" title="{{ slot.time }}">
           {% if slot.spike %}<span class="tbadge">尖峰</span>{% else %}<span class="tbadge" style="visibility:hidden;">尖峰</span>{% endif %}
           <span class="tval">{% if slot.lat_ms is defined and slot.lat_ms is not none %}{{ slot.lat_ms }}<span style="font-size:9px;">ms</span>{% else %}{{ slot.pct }}%{% endif %}</span>
           <div class="tbar-wrap"><div class="tbar h{{ '4' if slot.spike else (slot.level if (slot.level | int) < 4 else 3) }}" style="height: {{ item.height }}%;"></div>{% if item.broken %}{{ time_axis_break() }}{% endif %}</div>
-          <span class="ttime">{{ slot.time }}</span>
+          <span class="ttime">{% if chart.show_dates %}{{ item.date }}<br>{% endif %}{{ item.label }}</span>
         </div>
         {% endfor %}
       </div>

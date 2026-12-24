@@ -245,6 +245,68 @@ def _summary_text(value):
     return value
 
 
+def _action_text(item):
+    def text(value):
+        value = _summary_text(value).strip()
+        return "" if value.lower() in ("-", "—", "n/a", "无", "暂无", "当前无建议的处置措施") else value
+
+    if not isinstance(item, dict):
+        return text(item)
+    action = text(item.get("action"))
+    if action:
+        return action
+    title, detail = text(item.get("title")), text(item.get("detail"))
+    if title and detail and not detail.startswith(title):
+        return f"{title}：{detail}"
+    return detail or title
+
+
+def _plan_actions(data, warnings=None):
+    """兼容旧计划中的 title/detail，保留原始侧车数据。"""
+    plan = data.get("action_plan")
+    if plan is None:
+        return []
+    if not isinstance(plan, list):
+        if warnings is not None:
+            warnings.append("action_plan: 应为数组，已跳过该字段")
+        return []
+    actions = []
+    for i, item in enumerate(plan):
+        action = _action_text(item) if isinstance(item, dict) else ""
+        if not action:
+            if warnings is not None:
+                warnings.append(f"action_plan[{i}].action: 缺少有效处置操作，已跳过该条")
+            continue
+        actions.append({**item, "action": action})
+    return actions
+
+
+def _visible_actions(data):
+    """优先采用事件级计划，无有效计划时按短期、长期汇总逐故障措施。"""
+    actions = _plan_actions(data)
+    if actions:
+        return actions
+
+    faults = data.get("faults") or [{"id": "F01", "solution": data.get("solution")}]
+    merged = {}
+    for field, term in (("short_term", "短期"), ("long_term", "长期")):
+        for fault in faults:
+            solution = fault.get("solution") if isinstance(fault, dict) else None
+            if not isinstance(solution, dict):
+                continue
+            items = solution.get(field)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                action = _action_text(item)
+                if not action:
+                    continue
+                row = merged.setdefault(action, {"solution_term": term, "action": action, "fault_ids": []})
+                if fault.get("id") and fault["id"] not in row["fault_ids"]:
+                    row["fault_ids"].append(fault["id"])
+    return list(merged.values())
+
+
 def _is_count(value):
     return type(value) is int and value >= 0
 
@@ -724,6 +786,7 @@ def validate(data) -> tuple[list[str], list[str]]:
 
     _check_confidences(data, "", errors)
     _check_experience_refs(data.get("experience_refs", []), errors)
+    _plan_actions(data, warnings)
 
     for key in REQUIRED_TOP:
         if not isinstance(data.get(key), dict):
@@ -938,7 +1001,7 @@ def validate(data) -> tuple[list[str], list[str]]:
             else:
                 for i, slot in enumerate(heat):
                     if not isinstance(slot, dict) or slot.get("time") in (None, ""):
-                        errors.append(f"statistics.time_heatmap[{i}]: 缺少 time（HH:MM）")
+                        errors.append(f"statistics.time_heatmap[{i}]: 缺少 time（window_start 或 HH:MM）")
                         continue
                     pct = _as_num(slot.get("pct"))
                     if pct is None or not math.isfinite(pct) or not 0 <= pct <= 100:
@@ -968,9 +1031,7 @@ def section_names(data) -> list[str]:
     names = ["日志基本信息", "事件诊断摘要"]
     if len(data.get("faults") or []) > 1:
         names.append("故障清单与关系")
-    if data.get("action_plan"):
-        names.append("综合处置计划")
-    names += ["统计分析", "故障档案", "诊断工作追踪"]
+    names += ["综合处置计划", "统计分析", "故障档案", "诊断工作追踪"]
     return [f"{i:02d} {n}" for i, n in enumerate(names, 1)]
 
 
@@ -1072,6 +1133,7 @@ heatmap_metric=fault|latency, dist_total
 top_error_codes[]{code,name,pct,fault}, top_failure_domains[]{domain,pct,fault}
 top_pods[]{pod,host,pct,fault}, top_hosts[]{host,pct,fault}
 time_heatmap[]{time,level,pct,spike,lat_ms,fault}
+time_heatmap[].time: 按时间升序保留 window_start（YYYY-MM-DD HH:MM:SS），兼容 HH:MM
 time_heatmap[].pct: 0~100 的有限百分比数值（不带 %），故障量/时延分别按故障数/P99 峰值归一化 ×100；峰值为 0 时填 0
 share_bar.cls=s-ok|s-warn|s-bottleneck，pct 为数字，各段合计建议 100，每套仅含同一操作。
 统计阶段缺少定界依据时 status=unassessed（待判定）。
@@ -1236,8 +1298,20 @@ def _time_hotspot_chart(statistics: dict) -> dict:
     The two visible ranges are linear, separated by a 12% visual break.
     """
     slots = statistics.get("time_heatmap") or []
-    chart = {"slots": [dict(slot=slot, height=slot.get("pct"), broken=False)
-                       for slot in slots], "axis": None}
+    # Keep the original timestamp for the tooltip and the report sidecar.
+    items = []
+    for slot in slots:
+        label = str(slot.get("time", ""))
+        stamp = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?", label)
+        date = ""
+        if stamp:
+            date, label, seconds = stamp.groups()
+            if seconds and seconds != "00":
+                label += ":" + seconds
+        items.append(dict(slot=slot, date=date, label=label, height=slot.get("pct"), broken=False))
+    dates = {item["date"] for item in items}
+    chart = {"slots": items, "axis": None, "date": items[0]["date"] if len(dates) == 1 else "",
+             "show_dates": len(dates) > 1}
     key = "lat_ms" if statistics.get("heatmap_metric") == "latency" else "pct"
     values = [_as_num(slot.get(key)) for slot in slots]
     if not values or any(v is None or not math.isfinite(v) or v < 0 for v in values):
@@ -1297,7 +1371,9 @@ def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
     env.tests["count"] = _is_count
     env.filters["time_hotspot_chart"] = _time_hotspot_chart
     try:
-        return env.get_template(template_path.name).render({**data, "primary_fault": primary_fault(data)})
+        return env.get_template(template_path.name).render({
+            **data, "primary_fault": primary_fault(data), "action_plan": _visible_actions(data),
+        })
     except Exception as exc:  # 模板语法/结构问题：给出模板侧定位
         raise Fatal(
             f"渲染失败: {type(exc).__name__}: {exc}",
@@ -1329,6 +1405,9 @@ class _RenderedSections(HTMLParser):
 def check_rendered_sections(data, html):
     parsed = _RenderedSections()
     parsed.feed(html)
+    count = len(_visible_actions(data))
+    if parsed.markers[None, "ap-action"] != count or parsed.markers[None, "ap-empty"] != int(count == 0):
+        raise Fatal("HTML 自检发现综合处置计划内容不符", "核对处置操作行数和无措施提示")
     expected = {(None, "experience-ref"): len(data.get("experience_refs", []))}
     for fault in data.get("faults") or [data]:
         anchor = "fault-" + (str(fault["id"]) if data.get("faults") else "F01")

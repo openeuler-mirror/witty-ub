@@ -168,6 +168,105 @@ class RenderReportCliTest(unittest.TestCase):
         for field in ("incident_summary{", "knowledge_matches[]", "share_bar.cls"):
             self.assertIn(field, stdout.getvalue())
 
+    def test_empty_action_plan_shows_message_and_keeps_navigation(self):
+        data = report_data()
+        data["faults"][0]["solution"] = {"short_term": [" ", "无"], "verification": ["复测"]}
+        plans = [
+            [], None, {"priority": "P0"},
+            [{"priority": p} for p in ("P0", "P0", "P1")],
+            [{"title": " ", "detail": None}, None, "P0"],
+            [{"action": value} for value in (None, "  ", "null", "None", "—", [], 1)],
+        ]
+        for plan in plans:
+            with self.subTest(plan=plan):
+                data["action_plan"] = plan
+                errors, warnings = render_report.validate(data)
+                self.assertEqual(errors, [])
+                self.assertEqual(any(w.startswith("action_plan") for w in warnings), bool(plan))
+                html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+                render_report.check_rendered_sections(data, html)
+                self.assertIn('href="#actionplan"', html)
+                self.assertIn('id="actionplan"', html)
+                self.assertIn('<div class="ap-empty">当前无建议的处置措施</div>', html)
+                self.assertNotIn('<table class="ap-table">', html)
+                statistics = html.split('id="statistics"', 1)[1].split('class="section-body"', 1)[0]
+                self.assertIn('<span class="section-num">04</span>', statistics)
+                self.assertEqual(render_report.section_names(data)[2:4], ["03 综合处置计划", "04 统计分析"])
+        with self.assertRaisesRegex(render_report.Fatal, "综合处置计划"):
+            render_report.check_rendered_sections(data, html.replace('class="ap-empty"', ""))
+
+    def test_action_plan_prefers_explicit_actions_and_recovers_legacy_fields(self):
+        data = report_data()
+        data["faults"][0]["solution"] = {"short_term": ["无需汇总"]}
+        data["action_plan"] = [
+            {"action": "检查端口", "detail": "旧描述", "fault_ids": ["F01"]},
+            {"title": "检查日志", "detail": "查看 <Worker> 日志", "priority": "P1"},
+            {"action": " ", "detail": "复测"},
+            {"title": "观察恢复情况"},
+        ]
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        render_report.check_rendered_sections(data, html)
+        section = html.split('id="actionplan"', 1)[1].split('id="statistics"', 1)[0]
+        self.assertEqual(section.count('class="ap-action"'), 4)
+        for action in ("检查端口", "检查日志：查看 &lt;Worker&gt; 日志", "复测", "观察恢复情况"):
+            self.assertIn(f'class="ap-action">{action}</td>', section)
+        for text in ("无需汇总", "旧描述", "当前无建议的处置措施"):
+            self.assertNotIn(text, section)
+        self.assertNotIn("action", data["action_plan"][1])
+
+    def test_invalid_plan_merges_solutions_by_action_across_faults(self):
+        data = report_data()
+        data["action_plan"] = [{"priority": "P0"}]
+        data["faults"][0]["solution"] = {"short_term": [" 检查端口 ", "检查端口"], "long_term": ["增加监控"]}
+        data["faults"].append({**data["faults"][0], "id": "F02", "role": "independent",
+                               "solution": {"short_term": [{"action": "收集日志"}], "long_term": ["检查端口"]}})
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        render_report.check_rendered_sections(data, html)
+        section = html.split('id="actionplan"', 1)[1].split('id="statistics"', 1)[0]
+        self.assertEqual(section.count('class="ap-action"'), 3)
+        self.assertLess(section.index("检查端口"), section.index("收集日志"))
+        self.assertLess(section.index("收集日志"), section.index("增加监控"))
+        first = section.split("<tbody>", 1)[1].split("</tr>", 1)[0]
+        self.assertIn("短期", first)
+        for fid in ("F01", "F02"):
+            self.assertEqual(first.count(f'href="#fault-{fid}"'), 1)
+        self.assertIn("长期", section)
+        self.assertNotIn("当前无建议的处置措施", section)
+        self.assertEqual(render_report.section_names(data)[3], "04 综合处置计划")
+
+    def test_flat_report_without_plan_uses_legacy_solution_steps(self):
+        data = report_data()
+        data["conclusion"] = data.pop("faults")[0]["conclusion"]
+        data["solution"] = {"steps": [{"action": "排查网络"}]}
+        render_report.normalize_compat(data)
+        html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+        section = html.split('id="actionplan"', 1)[1].split('id="statistics"', 1)[0]
+        self.assertIn('href="#fault-F01"', section)
+        self.assertIn('class="ap-action">排查网络</td>', section)
+        self.assertNotIn("action_plan", data)
+
+    def test_mixed_action_plan_only_displays_valid_rows_and_preserves_sidecar(self):
+        data = report_data()
+        data["action_plan"] = [
+            {"priority": "P0", "fault_ids": ["F01"], "action": "检查端口"},
+            {"priority": "P0"},
+            {"priority": "P1", "action": "验证恢复"},
+        ]
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()) as stdout:
+            source, output = Path(temp, "draft.json"), Path(temp, "report.html")
+            source.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(render_report.main([str(source), str(output), "--check-sections"]), 0)
+            html = output.read_text(encoding="utf-8")
+            sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+        self.assertEqual(sidecar["action_plan"], data["action_plan"])
+        self.assertIn("action_plan[1].action", stdout.getvalue())
+        self.assertIn("03 综合处置计划 · 04 统计分析", stdout.getvalue())
+        self.assertIn('href="#actionplan"', html)
+        self.assertEqual(html.count('class="ap-action"'), 2)
+        self.assertLess(html.index("检查端口"), html.index("验证恢复"))
+        with self.assertRaisesRegex(render_report.Fatal, "综合处置计划"):
+            render_report.check_rendered_sections(data, html.replace('class="ap-action"', "", 1))
+
     def test_experience_citation_and_rendered_section_check(self):
         data = report_data()
         ref = {"experience_id": "51667dc4-7ca6-40ec-89a9-00d72ff48417", "experience_type": "WIKI",
@@ -515,6 +614,36 @@ class RenderReportCliTest(unittest.TestCase):
 
 
 class TimeHotspotChartTest(unittest.TestCase):
+    def test_full_timestamps_share_one_date_and_keep_original_times(self):
+        data = report_data()
+        slots = [{"time": f"2026-12-14 22:{minute}:00", "level": 1, "pct": 50}
+                 for minute in range(36, 49)]
+        data["statistics"] = {"time_heatmap": slots}
+        original = json.dumps(slots)
+        html = render_report.render_report_html(
+            data, render_report.DEFAULT_TEMPLATE, Path("hotspots.json")
+        )
+
+        self.assertIn('<span class="tchart-date">2026-12-14</span>', html)
+        self.assertEqual(html.count('<span class="ttime">'), len(slots))
+        for slot in slots:
+            self.assertIn(f'title="{slot["time"]}"', html)
+            self.assertIn(f'<span class="ttime">{slot["time"][11:16]}</span>', html)
+        self.assertEqual(json.dumps(slots), original)
+
+    def test_midnight_labels_keep_dates_seconds_and_input_order(self):
+        data = report_data()
+        data["statistics"] = {"time_heatmap": [
+            {"time": "2026-12-31 23:59:00", "level": 1, "pct": 1},
+            {"time": "2027-01-01 00:00:30", "level": 3, "pct": 100},
+        ]}
+        html = render_report.render_report_html(
+            data, render_report.DEFAULT_TEMPLATE, Path("midnight.json")
+        )
+        self.assertNotIn('class="tchart-date"', html)
+        self.assertLess(html.index('class="ttime">2026-12-31<br>23:59</span>'),
+                        html.index('class="ttime">2027-01-01<br>00:00:30</span>'))
+
     def test_regular_and_zero_only_series_keep_the_linear_scale(self):
         for values in ([], [0, 0], [0, 100], [10, 20, 50, 100], [90, 100]):
             with self.subTest(values=values):
@@ -564,6 +693,7 @@ class TimeHotspotChartTest(unittest.TestCase):
             data, render_report.DEFAULT_TEMPLATE, Path("broken-latency.json")
         )
         self.assertIn('class="tchart has-break"', html)
+        self.assertIn('<span class="ttime">11:00</span>', html)
         self.assertEqual(html.count('<svg class="tbreak"'), 3)  # axis + two tall bars
         self.assertIn("省略 2.4 ms～720 ms 区间", html)
         self.assertIn('>1000 ms</span>', html)
