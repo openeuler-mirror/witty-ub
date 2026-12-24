@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -174,6 +175,7 @@ def collect_latency_cards(evidence, request):
 
 
 def collect(evidence, args):
+    started_at = time.time()
     kb_id = args.kb_id
     kb = evidence.query("kb", "/log_kb/" + quote(kb_id, safe=""))["response"]["result"]["kb"]
     files = list_files(evidence, kb_id)
@@ -197,8 +199,10 @@ def collect(evidence, args):
     operations = [args.operation] if args.operation else ["GET", "SET"]
     events = []
     stages = {}
+    slow_traces = {}
     for operation in operations:
         request = {**scope, "operation": operation}
+        slow_traces[operation] = set(trace_plan.collect_latency_traces(evidence, request, selected_ids))
         with evidence.optional():
             stages[operation], table = collect_stages(evidence, request)
             tables.append(table)
@@ -243,6 +247,12 @@ def collect(evidence, args):
     draft = evidence.directory / "draft.json"
     base_path = evidence.directory / "collected-draft.json"
     previous = json.loads(base_path.read_text(encoding="utf-8")) if base_path.exists() else {}
+    # 同一工作目录续跑时沿用首次取证的会话和计时起点。
+    previous_workflow = previous.get("workflow", {})
+    started_at = previous_workflow.get("_started_at", started_at)
+    session_id = previous_workflow.get("session_id") or os.environ.get("OPENCODE_SESSION_ID", "").strip()
+    if session_id.lower() in ("", "null", "none"):
+        session_id = f"diag-{uuid4()}"
     header = previous.get("report") or {"title": f"{kb['name']} 诊断报告", "report_id": str(uuid4()),
                                         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
     step = {"title": "KVCache 固定取证", "api_calls": evidence.calls,
@@ -252,7 +262,9 @@ def collect(evidence, args):
              "trace_scope": trace_scope}
     collected = {"report": header, "basic_info": basic, "statistics": statistics,
                  "incident_summary": {}, "faults": [], "experience_refs": [],
-                 "workflow": {"api_calls": len(evidence.calls), "total_steps": 1, "steps": [step]}}
+                 "workflow": {"session_id": session_id,
+                              "_started_at": started_at, "duration": f"{max(0, time.time() - started_at):.3f}s",
+                              "api_calls": len(evidence.calls), "total_steps": 1, "steps": [step]}}
     if not draft.exists() or json.loads(draft.read_text(encoding="utf-8")) == previous:
         save(draft, collected)
     elif previous != collected:
@@ -260,7 +272,7 @@ def collect(evidence, args):
     save(base_path, collected)
     errors = {op: json.loads(path.read_text(encoding="utf-8")) for op in operations
               if (path := evidence.directory / f"error-features-{op}.json").exists()}
-    plan = trace_plan.build_plan(events, stages, {"kb_id": kb_id, **trace_scope}, errors)
+    plan = trace_plan.build_plan(events, stages, {"kb_id": kb_id, **trace_scope}, errors, slow_traces=slow_traces)
     save(evidence.directory / "trace-plan.json", plan)
     if plan["faults"]:
         print(f"自动分组 {len(plan['faults'])} 项，主故障 F01；分类时使用 --auto-observations")

@@ -195,7 +195,8 @@ class LatencyFeaturesTest(unittest.TestCase):
     def report_data():
         return {"report": {"title": "合成数据回归", "report_id": "test", "generated_at": "2026-10-26 12:10:00"},
                 "basic_info": {"kb_id": "test-kb", "kb_name": "test", "total_trace_cnt": 4},
-                "statistics": {}, "workflow": {"steps": []},
+                "statistics": {},
+                "workflow": {"session_id": "latency-test", "total_steps": 0, "api_calls": 0, "duration": "1s", "steps": []},
                 "faults": [{"id": "F01", "title": "测试故障", "role": "primary",
                             "status": "suspected", "severity": "P2", "category": "latency",
                             "conclusion": {"first_level_label": None, "second_level_label": None,

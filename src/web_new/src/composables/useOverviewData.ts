@@ -90,6 +90,8 @@ import {
   fetchTraceLatency,
   fetchTraceLogs,
   searchFaultTracesByTraceId,
+  type BrpcProfilingFileOption,
+  type BrpcProfilingRow,
   type BrpcTimelineWindowSize,
 } from '../api/analysis'
 import { createAnalysisFilter, type AnalysisFocus } from './useAnalysisFilter'
@@ -575,7 +577,7 @@ function createOverviewStateInner() {
     }
   }
 
-  // ---------- BRPC 接口监控（/brpc_profiling/knowledge 全量 + 文件客户端过滤） ----------
+  // ---------- BRPC 接口监控 ----------
 
   const brpcScopeTasks = computed(() =>
     assetScoped.value
@@ -585,13 +587,8 @@ function createOverviewStateInner() {
   const brpcLoading = ref(false)
   const brpcMonitorError = ref('')
 
-  type BrpcProfilingFileOption = {
-    log_id: string
-    log_name?: string | null
-    source_file?: string | null
-  }
   const brpcProfilingFiles = ref<BrpcProfilingFileOption[]>([])
-  const brpcAllProfilingRows = ref<any[]>([])
+  const brpcFileRows = shallowRef<BrpcProfilingRow[]>([])
   const brpcSelectedFileKey = ref('')
   let brpcProfilingSeq = 0
 
@@ -599,18 +596,6 @@ function createOverviewStateInner() {
     JSON.stringify([file.log_id, file.source_file ?? ''])
   const brpcFileLabel = (file: BrpcProfilingFileOption) =>
     `${file.log_name || file.log_id} / ${file.source_file || '未命名 profiling 文件'}`
-
-  // 文件选择只客户端过滤已加载 rows，不按文件重拉
-  const brpcFileRows = computed(() => {
-    const selected = brpcProfilingFiles.value.find(
-      (file) => brpcFileKey(file) === brpcSelectedFileKey.value,
-    )
-    if (!selected) return []
-    return brpcAllProfilingRows.value.filter(
-      (row) =>
-        row.log_id === selected.log_id && (row.source_file ?? '') === (selected.source_file ?? ''),
-    )
-  })
 
   // 当前文件 rows → 接口明细表与两张总趋势
   const brpcInterfaces = computed(() => {
@@ -893,47 +878,41 @@ function createOverviewStateInner() {
     ].sort(),
   )
 
-  const loadBrpcData = async () => {
+  const loadBrpcProfiling = async () => {
     const asset = selectedAsset.value
-    if (!asset) return
     const seq = ++brpcProfilingSeq
-    brpcLoading.value = true
     brpcMonitorError.value = ''
-    // 无已完成 UBSocket 任务时不发请求（必然 404），空态由 brpcScopeTasks 判断承载
-    if (brpcScopeTasks.value.length === 0) {
+    if (!asset || !brpcScopeTasks.value.length) {
       brpcProfilingFiles.value = []
-      brpcAllProfilingRows.value = []
+      brpcFileRows.value = []
       brpcSelectedFileKey.value = ''
       brpcLoading.value = false
-      await loadBrpcFaultData()
-      renderAnalysisModules()
       return
     }
+
+    brpcLoading.value = true
+    const key = brpcSelectedFileKey.value
+    let selected = brpcProfilingFiles.value.find((file) => brpcFileKey(file) === key)
     try {
-      const result = await fetchBrpcProfilingKnowledge(asset.id)
+      let result = await fetchBrpcProfilingKnowledge(asset.id, selected)
       if (seq !== brpcProfilingSeq) return
-      brpcProfilingFiles.value = result.files ?? []
-      brpcAllProfilingRows.value = result.rows ?? []
-      // 默认选择第一个 profiling 文件；日志包 ID 参与 key，避免同名文件混合
-      if (
-        brpcProfilingFiles.value.length > 0 &&
-        !brpcProfilingFiles.value.some((file) => brpcFileKey(file) === brpcSelectedFileKey.value)
-      ) {
-        brpcSelectedFileKey.value = brpcFileKey(brpcProfilingFiles.value[0]!)
+      // 所选文件已失效时，重新获取默认文件的采样，不能只改下拉框的选中项。
+      if (selected && !result.files.some((file) => brpcFileKey(file) === key)) {
+        selected = undefined
+        result = await fetchBrpcProfilingKnowledge(asset.id)
+        if (seq !== brpcProfilingSeq) return
       }
+      const file = selected ?? result.files[0]
+      brpcProfilingFiles.value = result.files
+      brpcSelectedFileKey.value = file ? brpcFileKey(file) : ''
+      brpcFileRows.value = result.rows
     } catch (error) {
       if (seq !== brpcProfilingSeq) return
-      // 「数据不存在」对资产是正常空态（任务未产生 profiling），不作为错误展示
-      const message = errorText(error)
-      if (!message.includes('数据不存在')) brpcMonitorError.value = message
-      brpcProfilingFiles.value = []
-      brpcAllProfilingRows.value = []
-      brpcSelectedFileKey.value = ''
+      brpcMonitorError.value = errorText(error)
+      brpcFileRows.value = []
     } finally {
       if (seq === brpcProfilingSeq) brpcLoading.value = false
     }
-    await loadBrpcFaultData()
-    renderAnalysisModules()
   }
 
   // 文件变化：曲线勾选与单接口选择重置为当前文件接口全集/首个
@@ -4805,8 +4784,10 @@ function createOverviewStateInner() {
     // 任务列表还停留在上一个资产库时不发按库查询，等日志列表 watcher 再触发
     if (!assetScoped.value) return
     if (assetTypeFilter.value === 'brpc') {
-      await loadBrpcData()
-      if (brpcMonitorTab.value === 'fault') await loadBrpcFaultData()
+      await loadBrpcProfiling()
+      if (generation !== overviewRequestGeneration) return
+      await loadBrpcFaultData()
+      renderAnalysisModules()
       return
     } else {
       const op = realOp.value
@@ -4895,7 +4876,7 @@ function createOverviewStateInner() {
       brpcLoading.value = false
       brpcMonitorError.value = ''
       brpcProfilingFiles.value = []
-      brpcAllProfilingRows.value = []
+      brpcFileRows.value = []
       brpcSelectedFileKey.value = ''
       brpcOverviewSelectedIfaces.value = []
       brpcSingleIface.value = ''
@@ -5300,6 +5281,7 @@ function createOverviewStateInner() {
     brpcProfilingFiles,
     brpcScopeTasks,
     brpcSelectedFileKey,
+    loadBrpcProfiling,
     brpcSingleIface,
     brpcSingleLatencyColor,
     brpcSingleLatencyMetrics,

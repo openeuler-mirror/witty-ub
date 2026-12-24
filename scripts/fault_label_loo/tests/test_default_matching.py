@@ -46,6 +46,60 @@ def fixtures():
 
 
 class DefaultPolicyTests(unittest.TestCase):
+    def test_packaged_bank_during_first_import(self):
+        for state in [{'status': 'importing', 'confirmed_case_count': 42},
+                      {'status': 'idle', 'confirmed_case_count': 0}]:
+            with self.subTest(state=state), \
+                    patch.object(match_cases, '_http_json', return_value={'result': state}), \
+                    patch.object(match_cases, 'fetch_report_cases') as fetch:
+                candidates, labels, packaged = generate_report._report_cases(
+                    None, 'http://backend', engine.ASSETS)
+                self.assertTrue(packaged)
+                self.assertEqual(len(candidates), 577)
+                self.assertEqual(len({c['source_id'] for c in candidates}), 537)
+                self.assertTrue(all(c['status'] == 'confirmed' and c['verification_closed']
+                                    and c['second_level_label'] for c in labels))
+                fetch.assert_not_called()
+
+    def test_reimported_case_ids_resolve_full_vectors_by_report(self):
+        bank = engine.asset('cosine_bank', engine.ASSETS)
+        case = bank['cases'][0]
+        source = next(s for s in bank['sources'] if s['source_id'] == case['source_id'])
+        live = dict(case, id='new-database-id')
+        rows, coverage = cosine_matching.rank(source['vector'], bank, [live])
+        self.assertEqual(rows[0]['case_id'], live['id'])
+        self.assertAlmostEqual(rows[0]['score_norm'], 1.)
+        self.assertEqual(coverage['known_query_features'], sum(bool(v) for v in source['vector'].values()))
+        self.assertFalse(cosine_matching.rank(source['vector'], bank, [live], [case['source_id']])[0])
+
+    def test_bootstrap_report_uses_snapshot_labels_without_database_links(self):
+        q, s, r, c, model, bank = fixtures()
+        bank['cases'][0].update(label='硬件故障', status='confirmed', verification_closed=True,
+                                second_level_label=HARDWARE_CLASSIFICATION['type'])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(engine.model_registry, 'active_directory', return_value=None), \
+                patch.object(match_cases, 'initial_import', return_value=True), \
+                patch.object(engine, 'asset', return_value=bank), \
+                patch.object(engine, 'observe', return_value=(q, s, r, c)):
+            result = generate_report.label_report(report_data(), work_dir=tmp, api_base='http://backend',
+                                                  classifier_model=model)
+        fault = result['faults'][0]
+        self.assertEqual(fault['label_matching']['feature_usage']['case_source'], 'packaged_snapshot')
+        self.assertEqual(fault['conclusion']['type'], HARDWARE_CLASSIFICATION['type'])
+        self.assertEqual(fault['knowledge_matches'], [])
+        self.assertEqual(fault['label_matching']['knowledge_case_ids'], [])
+
+    def test_published_and_explicit_cases_take_precedence(self):
+        live = [{'status': 'confirmed', 'verification_closed': True, 'id': 'live'}]
+        with patch.object(match_cases, 'initial_import') as status, \
+                patch.object(match_cases, 'fetch_report_cases', return_value=live) as fetch:
+            self.assertEqual(generate_report._report_cases(None, 'http://backend', Path('/active')),
+                             (live, live, False))
+            self.assertEqual(generate_report._report_cases([], 'http://backend', engine.ASSETS),
+                             ([], [], False))
+            status.assert_not_called()
+            fetch.assert_called_once()
+
     def test_parallel_observations_match_serial_including_provenance(self):
         data = report_data()
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,6 +393,7 @@ class DefaultPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(engine, "observe", return_value=(q, s, r, c)), \
                 patch.object(engine, "asset", side_effect=assets), \
+                patch.object(match_cases, "initial_import", return_value=False), \
                 patch.object(match_cases, "_search_all", return_value=response) as search, \
                 patch.dict(os.environ, {"WITTY_API_BASE": "http://case-service"}), \
                 patch.object(render_report, "cleanup_old_reports",
@@ -627,6 +682,7 @@ class DefaultPolicyTests(unittest.TestCase):
                 manifest['files'][kind]={'path':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
             (assets/'manifest.json').write_text(json.dumps(manifest))
             data = report_data()
+            data['faults'][0]['evidence_traces'] = [{'trace_id': 'trace', 'kind': 'latency'}]
             data['faults'][0]['classification_fallback'] = HARDWARE_CLASSIFICATION
             (root/'draft.json').write_text(json.dumps(data));logs=root/'logs';logs.mkdir()
             (logs/'ds_client_1.INFO.log').write_text('2026-11-18T00:00:00 | I | access_recorder.cpp:12 | hostA | 1:2 | trace | cluster | totalUs=1000\n')

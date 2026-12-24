@@ -183,17 +183,6 @@ def predict_numeric(model,numeric):
     return _predict_classifier(model, numeric, known)
 
 
-def mami_fuse(rows,mami_hit=False,mami_weight=0.):
-    """mami 硬件通道后处理：对本轮 mami 命中的查询，给一级标签为「硬件故障」的
-    候选按 mami_weight 做加性加分并重排（不改模型、不进训练）。"""
-    if not (mami_hit and mami_weight):return rows
-    for row in rows:
-        if row.get('first_level_label')=='硬件故障':
-            row['score_norm']=min(1.,row.get('score_norm',0.)+mami_weight)
-            row['score_raw']=row['score_norm']
-    return sorted(rows,key=lambda r:-r['score_norm'])
-
-
 def rank_knowledge(query, references, cases, decision, excluded_sources=(), query_identities=()):
     """Rank confirmed cases, optionally within the component selected by the model."""
     if not cases or (decision is not None and not decision['label']):
@@ -372,7 +361,7 @@ def _review_hardware(decision, facts, retrieval, rows, features, references, cas
 
 def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,references=None,
           query_identities=(),excluded_sources=(),allow_classifier=True,fallback_reason=None,assets_dir=None,
-          mami_hit=False,mami_weight=0.,knowledge_cases=None,include_catalog_candidates=False,
+          knowledge_cases=None,include_catalog_candidates=False,
           scope='report',report_log_content_sha256=None):
     baseline_matching.validate_profile(profile)
     # Pin both assets once per prediction; an atomic activation cannot mix bundles.
@@ -418,7 +407,6 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
     except ValueError as error:
         rows=[];coverage={'reference_sources':0,'known_query_features':0,'reason':'invalid_reference_bank'}
         reference_error=str(error)
-    rows=mami_fuse(rows,mami_hit,mami_weight)
     retrieval=cosine_matching.decide(rows);numeric=extraction.vector('numeric_units',base,context)
     reason=fallback_reason if not allow_classifier else None;decision=None
     classifier_view = 'numeric_units'
@@ -453,10 +441,7 @@ def match(profile,cases=None,structured=None,raw=None,context=None,*,model=None,
             reason=f'{reason_prefix}_model_unavailable: {error}'
     if decision is None:
         decision=dict(retrieval);decision['fallback_reason']=reason or 'classifier_not_applicable'
-    if mami_hit and mami_weight:
-        decision=dict(retrieval);decision.update(method='mami_fused_cosine_k4',mami_applied=True,
-                                                  mami_weight=mami_weight,fallback_reason='mami_fusion')
-    elif (pending_retry or
+    if (pending_retry or
           (decision.get('override_method') == 'two_target_retry_recovery' and retrieval['label'] == 'OS故障')):
         template_vote, _ = _template_vote(decision, all_features, references, cases, excluded, query_identities)
         if pending_retry:

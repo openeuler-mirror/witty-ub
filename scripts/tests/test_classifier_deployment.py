@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,6 +19,30 @@ def run(command, *, env=None, cwd=None):
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     return result
+
+
+def test_host_stages_report_bundle_and_rejects_mismatched_archive(tmp_path):
+    project = tmp_path / 'project'
+    deployed = tmp_path / 'runtime'
+    for name in ('case-matching', 'diagnostic-report-generation'):
+        shutil.copytree(SKILL.parent / name, project / 'witty_ub_diagnostician/skills' / name)
+    archive = Path('data/builtin-reports/builtin-diagnostic-reports.zip')
+    (project / archive.parent).mkdir(parents=True)
+    shutil.copyfile(ROOT / archive, project / archive)
+    script = (ROOT / 'deploy/host/deploy.sh').read_text()
+    function = re.search(r'^copy_data_files\(\) \{\n.*?^\}', script, re.M | re.S).group()
+    command = ['bash', '-euc', '''
+_step_header() { :; }; _warn() { :; }; _log() { :; }; _is_root() { return 0; }
+''' + function + '\ncopy_data_files']
+    env = {'WITTY_DIR': str(deployed), 'PROJECT_DIR': str(project), 'WITTY_ROLE': 'all'}
+    result = run(command, env=env)
+    manifest = json.loads((SKILL / 'assets/default_label_policy/manifest.json').read_bytes())
+    assert manifest['reference_version'] in result.stdout
+    assert str(manifest['reference_cases']) + ' cases' in result.stdout
+    (project / archive).write_bytes(b'wrong archive')
+    failed = subprocess.run(command, env={**os.environ, **env}, text=True, capture_output=True, timeout=60)
+    assert failed.returncode and 'do not match the classifier snapshot' in failed.stderr
+    run(command, env={**env, 'WITTY_ROLE': 'frontend'})
 
 
 def test_packaged_backend_trains_and_agent_reads_shared_weights_without_backend_dependencies(tmp_path):
@@ -45,8 +70,11 @@ rt.model_registry.atomic_json(rt.model_registry.model_root()/'active.json',{'ver
 print(json.dumps({'version':result['version'],'samples':result['sample_count']}))
 '''], env=env, cwd=tmp_path)
     published = json.loads(result.stdout)
-    # Only sources with verified reference cases train before any local cases are imported.
-    assert published['samples'] == 486
+    # The full verified snapshot can reuse the packaged weights before any local imports.
+    manifest = json.loads((deployed / 'fault_classifier/versions' / published['version'] / 'manifest.json').read_bytes())
+    assert published['samples'] == manifest['training_reports'] == 537
+    assert manifest['reference_cases'] == 577
+    assert manifest['classifier_origin'] == 'bundled'
     agent_scripts = tmp_path / 'frontend/skills/case-matching/scripts'
     shutil.copytree(SKILL / 'scripts', agent_scripts, ignore=shutil.ignore_patterns('__pycache__'))
     agent = run([sys.executable, '-S', '-c', '''
@@ -69,7 +97,7 @@ result=rt.match(profile,context=context)
 assert result['decision']['method']=='all_context_classifier'
 print(json.dumps(result['decision']))
 '''], env={**env, 'PYTHONPATH': str(agent_scripts)}, cwd=tmp_path)
-    assert json.loads(agent.stdout)['model_id'] == published['version']
+    assert json.loads(agent.stdout)['model_id'] == manifest['classifier_model_id']
 
 
 def test_reinstall_seed_does_not_overwrite_published_state(tmp_path):
@@ -101,7 +129,8 @@ assert model['metadata']['training_reports'] == 537
 assert rt.verify_packaged_assets() == model['metadata']['model_id']
 bank = rt.asset('cosine_bank', rt.ASSETS)
 assert len({s['report_observation_key'] for s in bank['sources']}) == 537
-assert len({c['source_id'] for c in bank['cases']}) == 486
+assert len({c['source_id'] for c in bank['cases']}) == 537
+assert len(bank['cases']) == 577
 assert not (rt.ASSETS/'report_observations.json.gz').exists()
 context = rt.unknown_context()
 prefix = 'mined2:templates:'
@@ -170,13 +199,13 @@ def test_docker_all_roles_share_named_model_volume():
 
 
 def test_source_systemd_backend_and_agent_receive_identical_custom_directories(tmp_path):
-    import re
     config = tmp_path / 'user-config'
     calls = tmp_path / 'calls'
     deployed = tmp_path / 'runtime'
     shared = tmp_path / 'shared'
     reports = tmp_path / 'reports'
     env = {'WITTY_DIR': str(deployed), 'WITTY_CLASSIFIER_MODEL_DIR': str(shared),
+           'WITTY_BACKEND_URL': 'http://backend:9772', 'WITTY_API_BASE': '',
            'WITTY_REPORT_DIR': str(reports), 'WITTY_ROLE': 'backend', 'XDG_CONFIG_HOME': str(config),
            'SCRIPT_DIR': str(ROOT / 'deploy/host'), 'PROJECT_DIR': str(ROOT), 'CALLS': str(calls)}
     source = (ROOT / 'deploy/host/deploy.sh').read_text()
@@ -200,6 +229,8 @@ systemd_user_available() { return 0; }; systemctl() { echo "$*" >> "$CALLS"; }
         assert 'Environment=WITTY_CLASSIFIER_MODEL_DIR=' + str(shared) in unit
         assert 'Environment=WITTY_REPORT_DIR=' + str(reports) in unit
         assert 'Environment=WITTY_DIR=' + str(deployed) in unit
+        if name == 'witty-ub-opencode.service':
+            assert 'Environment=WITTY_API_BASE=http://backend:9772' in unit
     assert shared.is_dir() and reports.is_dir()
 
 

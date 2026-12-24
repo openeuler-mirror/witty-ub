@@ -7,9 +7,9 @@
 变量命名与模板中的 `{{ variable }}` 严格对应。
 
 > **编号说明**：本文档的"板块 1~9"是**内容板块**（数据结构维度），
-> 与报告渲染出的**顶层章节**不是同一套编号。顶层章节共 7 个、连续编号，
+> 与报告渲染出的**顶层章节**不是同一套编号。多故障报告的顶层章节共 7 个、连续编号，
 > 顺序为 `01 日志基本信息 → 02 事件诊断摘要 → 03 故障清单与关系(仅多故障)
-> → 04 综合处置计划(有则显示) → 05 统计分析 → 06 故障档案 → 07 诊断工作追踪`
+> → 04 综合处置计划 → 05 统计分析 → 06 故障档案 → 07 诊断工作追踪`
 > （统计分析在故障档案**之前**）；其中板块 2~5、7、9 渲染在**单条故障档案内部**，
 > 随该故障对象一起传入。
 
@@ -183,6 +183,13 @@ GET/SET 各一套，展示 Top 错误码构成和时间窗 × 错误码热力表
 ```
 
 ### action_plan[]（综合处置计划）
+
+每条措施的 `action` 必须填写具体操作。无措施时省略 `action_plan` 或传空数组。
+历史计划缺少有效 `action` 时，渲染器兼容 `title` 和 `detail`，并提示、跳过仍无操作的条目。
+只要有有效计划，就按计划原顺序展示。否则，先汇总各故障的 `solution.short_term[]`，
+再汇总 `solution.long_term[]`。操作文本去除首尾空白后相同的条目合并，保留首次出现的
+措施类型并关联所有相关故障编号。上述处理仅影响展示，原始计划保留在同名 JSON 中。
+综合处置计划章节和导航始终显示。没有任何措施时，章节内显示“当前无建议的处置措施”。
 
 跨故障措施必须**合并、去重、排序**。一条措施同时解决多个故障时只写一条、
 `fault_ids` 关联多个编号：
@@ -540,6 +547,8 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 
 ## 板块 8：诊断工作追踪 (workflow)
 
+四项汇总必填。`session_id` 和 `duration` 必须是非空文本，不接受空白、`null`、`"null"` 或 `"None"`。`total_steps` 和 `api_calls` 必须是非负整数，允许 0。只有显式使用 `--allow-incomplete` 兼容旧报告时，缺项才会在 HTML 中标为“未记录”。
+
 经验库引用写入报告顶层 `experience_refs[]`，由此板块展示。用 `render_report.py --spec experience_refs` 查字段，并按 [经验引用模板](../../experience-skill/references/CITATION_TEMPLATE.md) 填写。
 
 ```json
@@ -732,7 +741,9 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
   数据中不需要填颜色；「其他」扇区固定灰 `#C3CBD4`
 - `time_heatmap`: `POST /stats/heatmap`（自动选窗 1m/10m/1h，返回 `items[]` 的 `window_start`
   +`fault_trace_cnt`；显式传 `window_size` 控制槽宽，如故障窗短用 `"1m"`；6~12 个时间槽为宜），
-  `pct` = `fault_trace_cnt` / 峰值槽故障数 × 100，`time` 取 `window_start` 的 `HH:MM`；渲染为垂直迷你柱图，
+  `pct` = `fault_trace_cnt` / 峰值槽故障数 × 100，`time` 按时间升序保留完整 `window_start`（兼容旧的 `HH:MM`）。
+  同一天的日期显示在标题旁，跨天时每列分两行显示日期和时间。整分钟只显示时分，悬停在柱列上可查看原始时间。
+  时间槽较多时可在图内横向滚动，打印时自动换行。
   `level` 0 → 灰=无故障、1 → `--brand-pale`、2 → `--brand-soft`、3 → `--brand`；
   **红色仅由 `spike: true` 触发**（不随 level 变化），尖峰柱顶部显示红色徽章且时间标签变红；
   时间维度是趋势不是构成，故用柱图不用饼图
@@ -750,7 +761,8 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
 ## 板块 8：诊断工作追踪
 
 **撰写原则**
-- `session_id` 从 opencode session 环境变量或用户输入获取；`duration` 为诊断到出报告的总耗时
+- KVCache 固定取证优先使用 `OPENCODE_SESSION_ID`，缺失时为本次诊断生成独立会话 ID。同一工作目录续跑沿用会话 ID 和计时起点。
+- `duration` 记录从开始取证到出报告的总耗时（如 `45.312s`）。重新渲染已发布的报告 JSON 时保留原耗时。
 - `api_calls` 为实际调用次数（含重复调用）；`result` 摘要 ≤30 字，简洁有信息量
 - 典型 Step 3「组件定位与故障粗筛」的 API 组合：`POST /stats/stages`、
   `POST /stats/error_codes (top_n=5)`、`POST /stats/pods (top_n=5)`、`POST /stats/heatmap`

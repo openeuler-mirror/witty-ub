@@ -15,6 +15,8 @@
 FROM scratch AS report-runtime
 COPY witty_ub_diagnostician/skills/diagnostic-report-generation/ /usr/share/witty-ub/report-renderer/
 COPY witty_ub_diagnostician/skills/case-matching/scripts/ /var/witty-ub/classifier-runtime/scripts/
+COPY witty_ub_diagnostician/skills/case-matching/assets/default_label_policy/ /var/witty-ub/classifier-runtime/assets/default_label_policy/
+COPY data/builtin-reports/builtin-diagnostic-reports.zip /usr/share/witty-ub/builtin-reports/reports.zip
 COPY src/plugins/latency/database/managers/log_failure_event.py /var/witty-ub/latency/database/managers/
 COPY src/plugins/latency/services/log_file.py /var/witty-ub/latency/services/
 COPY src/plugins/latency/routers/case_library.py /var/witty-ub/latency/routers/
@@ -28,7 +30,7 @@ ARG REPO_URL
 ENV WITTY_REPORT_RENDERER=/usr/share/witty-ub/report-renderer/scripts/render_report.py \
     WITTY_LABEL_TAXONOMY_FILE=/usr/share/witty-ub/report-renderer/references/log_label.json
 
-# Detect an RPM repository that still ships the older classifier seed.
+# Verify the final overlay against the source snapshot, independently of the RPM version.
 COPY witty_ub_diagnostician/skills/case-matching/assets/default_label_policy/manifest.json /usr/share/witty-ub/expected-classifier-manifest.json
 
 LABEL maintainer="witty-ub"
@@ -60,7 +62,6 @@ RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/clas
     'import default_matching; print(default_matching.verify_packaged_assets())' && \
     /var/witty-ub/latency/.venv/bin/python -c 'import sklearn' && \
     grep -Fq /report_trace_counts /var/witty-ub/latency/routers/stats.py && \
-    install -D -m 0644 /var/witty-ub/builtin-reports/builtin-diagnostic-reports.zip /usr/share/witty-ub/builtin-reports/reports.zip && \
     cp -a /var/witty-ub/data /usr/share/witty-ub/data
 
 RUN mkdir -p /var/witty-ub/latency/file/file_upload \
@@ -117,8 +118,6 @@ FROM repo AS frontend
 LABEL description="Witty-UB frontend image (RPM, Nginx + OpenCode)"
 
 RUN yum install -y witty-ub-web gettext nodejs npm python3-jinja2 curl libstdc++ && \
-    cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/manifest.json && \
-    test -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/diagnostic-report-generation/scripts/report_trace_counts.py && \
     yum clean all && \
     rm -rf /var/cache/yum && \
     rm -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/report_observations.json.gz
@@ -129,6 +128,8 @@ RUN mkdir -p /etc/witty-ub/web \
 
 COPY --from=experience-builder /var/witty-ub/witty_ub_diagnostician/ /var/witty-ub/witty_ub_diagnostician/
 COPY --from=experience-builder /root/.local/bin/uv /usr/local/bin/uv
+RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/manifest.json && \
+    test -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/diagnostic-report-generation/scripts/report_trace_counts.py
 
 # Install OpenCode (requires Node.js for postinstall script)
 RUN npm install -g opencode-ai --registry=https://mirrors.huaweicloud.com/repository/npm/ && \
@@ -176,7 +177,6 @@ RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/clas
     'import default_matching; print(default_matching.verify_packaged_assets())' && \
     /var/witty-ub/latency/.venv/bin/python -c 'import sklearn' && \
     grep -Fq /report_trace_counts /var/witty-ub/latency/routers/stats.py && \
-    install -D -m 0644 /var/witty-ub/builtin-reports/builtin-diagnostic-reports.zip /usr/share/witty-ub/builtin-reports/reports.zip && \
     cp -a /var/witty-ub/data /usr/share/witty-ub/data
 
 RUN mkdir -p /var/witty-ub/latency/file/file_upload \
@@ -187,6 +187,8 @@ RUN mkdir -p /var/witty-ub/latency/file/file_upload \
 
 COPY --from=experience-builder /var/witty-ub/witty_ub_diagnostician/ /var/witty-ub/witty_ub_diagnostician/
 COPY --from=experience-builder /root/.local/bin/uv /usr/local/bin/uv
+RUN cmp /usr/share/witty-ub/expected-classifier-manifest.json /var/witty-ub/witty_ub_diagnostician/.opencode/skills/case-matching/assets/default_label_policy/manifest.json && \
+    test -f /var/witty-ub/witty_ub_diagnostician/.opencode/skills/diagnostic-report-generation/scripts/report_trace_counts.py
 
 # Case library fallback (in case RPM doesn't ship case/)
 COPY case/ /usr/share/witty-ub/case/

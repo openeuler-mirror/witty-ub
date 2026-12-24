@@ -59,7 +59,7 @@ if [[ -z "${OPENCODE_CONFIG_PATH}" || ! -f "${AGENT_PROMPT}" ]]; then
 fi
 
 # ── 前后端分离部署: Agent 访问的后端基址与监听地址可参数化 ──
-WITTY_API_BASE="${WITTY_API_BASE:-http://127.0.0.1:9772}"
+WITTY_API_BASE="${WITTY_API_BASE:-${WITTY_BACKEND_URL:-http://127.0.0.1:9772}}"
 WITTY_NO_PROXY="${WITTY_NO_PROXY:-127.0.0.1}"
 OPENCODE_HOST="${OPENCODE_HOST:-127.0.0.1}"
 # Agent 提示词保持仓库原文；其 curl 命令中的变量由 Bash 在执行时展开。
