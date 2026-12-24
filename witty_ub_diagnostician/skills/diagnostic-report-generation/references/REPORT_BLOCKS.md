@@ -734,7 +734,9 @@ SET 走 CREATE/PUBLISH 写路径，**可用字段与 GET 不同**，阶段表按
   数据中不需要填颜色；「其他」扇区固定灰 `#C3CBD4`
 - `time_heatmap`: `POST /stats/heatmap`（自动选窗 1m/10m/1h，返回 `items[]` 的 `window_start`
   +`fault_trace_cnt`；显式传 `window_size` 控制槽宽，如故障窗短用 `"1m"`；6~12 个时间槽为宜），
-  `pct` = `fault_trace_cnt` / 峰值槽故障数 × 100，`time` 取 `window_start` 的 `HH:MM`；渲染为垂直迷你柱图，
+  `pct` = `fault_trace_cnt` / 峰值槽故障数 × 100，`time` 按时间升序保留完整 `window_start`（兼容旧的 `HH:MM`）。
+  同一天的日期显示在标题旁，跨天时每列分两行显示日期和时间。整分钟只显示时分，悬停在柱列上可查看原始时间。
+  时间槽较多时可在图内横向滚动，打印时自动换行。
   `level` 0 → 灰=无故障、1 → `--brand-pale`、2 → `--brand-soft`、3 → `--brand`；
   **红色仅由 `spike: true` 触发**（不随 level 变化），尖峰柱顶部显示红色徽章且时间标签变红；
   时间维度是趋势不是构成，故用柱图不用饼图

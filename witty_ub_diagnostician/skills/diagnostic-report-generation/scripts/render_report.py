@@ -938,7 +938,7 @@ def validate(data) -> tuple[list[str], list[str]]:
             else:
                 for i, slot in enumerate(heat):
                     if not isinstance(slot, dict) or slot.get("time") in (None, ""):
-                        errors.append(f"statistics.time_heatmap[{i}]: 缺少 time（HH:MM）")
+                        errors.append(f"statistics.time_heatmap[{i}]: 缺少 time（window_start 或 HH:MM）")
                         continue
                     pct = _as_num(slot.get("pct"))
                     if pct is None or not math.isfinite(pct) or not 0 <= pct <= 100:
@@ -1072,6 +1072,7 @@ heatmap_metric=fault|latency, dist_total
 top_error_codes[]{code,name,pct,fault}, top_failure_domains[]{domain,pct,fault}
 top_pods[]{pod,host,pct,fault}, top_hosts[]{host,pct,fault}
 time_heatmap[]{time,level,pct,spike,lat_ms,fault}
+time_heatmap[].time: 按时间升序保留 window_start（YYYY-MM-DD HH:MM:SS），兼容 HH:MM
 time_heatmap[].pct: 0~100 的有限百分比数值（不带 %），故障量/时延分别按故障数/P99 峰值归一化 ×100；峰值为 0 时填 0
 share_bar.cls=s-ok|s-warn|s-bottleneck，pct 为数字，各段合计建议 100，每套仅含同一操作。
 统计阶段缺少定界依据时 status=unassessed（待判定）。
@@ -1236,8 +1237,20 @@ def _time_hotspot_chart(statistics: dict) -> dict:
     The two visible ranges are linear, separated by a 12% visual break.
     """
     slots = statistics.get("time_heatmap") or []
-    chart = {"slots": [dict(slot=slot, height=slot.get("pct"), broken=False)
-                       for slot in slots], "axis": None}
+    # Keep the original timestamp for the tooltip and the report sidecar.
+    items = []
+    for slot in slots:
+        label = str(slot.get("time", ""))
+        stamp = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?", label)
+        date = ""
+        if stamp:
+            date, label, seconds = stamp.groups()
+            if seconds and seconds != "00":
+                label += ":" + seconds
+        items.append(dict(slot=slot, date=date, label=label, height=slot.get("pct"), broken=False))
+    dates = {item["date"] for item in items}
+    chart = {"slots": items, "axis": None, "date": items[0]["date"] if len(dates) == 1 else "",
+             "show_dates": len(dates) > 1}
     key = "lat_ms" if statistics.get("heatmap_metric") == "latency" else "pct"
     values = [_as_num(slot.get(key)) for slot in slots]
     if not values or any(v is None or not math.isfinite(v) or v < 0 for v in values):

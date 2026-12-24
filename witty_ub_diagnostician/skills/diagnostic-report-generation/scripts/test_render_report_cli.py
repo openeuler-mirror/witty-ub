@@ -515,6 +515,36 @@ class RenderReportCliTest(unittest.TestCase):
 
 
 class TimeHotspotChartTest(unittest.TestCase):
+    def test_full_timestamps_share_one_date_and_keep_original_times(self):
+        data = report_data()
+        slots = [{"time": f"2026-12-14 22:{minute}:00", "level": 1, "pct": 50}
+                 for minute in range(36, 49)]
+        data["statistics"] = {"time_heatmap": slots}
+        original = json.dumps(slots)
+        html = render_report.render_report_html(
+            data, render_report.DEFAULT_TEMPLATE, Path("hotspots.json")
+        )
+
+        self.assertIn('<span class="tchart-date">2026-12-14</span>', html)
+        self.assertEqual(html.count('<span class="ttime">'), len(slots))
+        for slot in slots:
+            self.assertIn(f'title="{slot["time"]}"', html)
+            self.assertIn(f'<span class="ttime">{slot["time"][11:16]}</span>', html)
+        self.assertEqual(json.dumps(slots), original)
+
+    def test_midnight_labels_keep_dates_seconds_and_input_order(self):
+        data = report_data()
+        data["statistics"] = {"time_heatmap": [
+            {"time": "2026-12-31 23:59:00", "level": 1, "pct": 1},
+            {"time": "2027-01-01 00:00:30", "level": 3, "pct": 100},
+        ]}
+        html = render_report.render_report_html(
+            data, render_report.DEFAULT_TEMPLATE, Path("midnight.json")
+        )
+        self.assertNotIn('class="tchart-date"', html)
+        self.assertLess(html.index('class="ttime">2026-12-31<br>23:59</span>'),
+                        html.index('class="ttime">2027-01-01<br>00:00:30</span>'))
+
     def test_regular_and_zero_only_series_keep_the_linear_scale(self):
         for values in ([], [0, 0], [0, 100], [10, 20, 50, 100], [90, 100]):
             with self.subTest(values=values):
@@ -564,6 +594,7 @@ class TimeHotspotChartTest(unittest.TestCase):
             data, render_report.DEFAULT_TEMPLATE, Path("broken-latency.json")
         )
         self.assertIn('class="tchart has-break"', html)
+        self.assertIn('<span class="ttime">11:00</span>', html)
         self.assertEqual(html.count('<svg class="tbreak"'), 3)  # axis + two tall bars
         self.assertIn("省略 2.4 ms～720 ms 区间", html)
         self.assertIn('>1000 ms</span>', html)
