@@ -433,7 +433,7 @@ class RenderReportCliTest(unittest.TestCase):
 
         render_report.normalize_compat(data)
 
-        self.assertEqual(data["faults"][0]["confidence"], 0.9)
+        self.assertNotIn("confidence", data["faults"][0])
         self.assertEqual(data["faults"][0]["conclusion"]["confidence"], 0.9)
         self.assertEqual(data["incident_summary"]["confidence"], 0.9)
         self.assertEqual(data["fault_relations"][0]["confidence"], 0.9)
@@ -451,8 +451,8 @@ class RenderReportCliTest(unittest.TestCase):
 
     def test_rendered_confidence_is_always_a_percentage(self):
         data = report_data()
-        data["faults"][0]["confidence"] = 0.9
         data["faults"][0]["conclusion"]["confidence"] = 0.9
+        data["incident_summary"] = {"primary_fault_id": "F01", "fault_count": 1}
         render_report.normalize_compat(data)
 
         html = render_report.render_report_html(
@@ -490,6 +490,45 @@ class RenderReportCliTest(unittest.TestCase):
                         count,
                     )
 
+    def test_roster_and_archives_use_the_same_fault_metrics(self):
+        data = report_data()
+        primary = data["faults"][0]
+        primary["conclusion"].update(affected_scope_pct=0.1, affected_scope_desc="1/1001", confidence=0.75)
+        secondary = report_data()["faults"][0]
+        secondary.update(id="F02", role="secondary", affected_scope="旧范围", confidence=0.6)
+        secondary["conclusion"].update(affected_scope_pct=0, confidence=0)
+        data["faults"].append(secondary)
+        data["incident_summary"] = {"fault_count": 2, "one_line_conclusion": "两个故障", "confidence": 0.82}
+        data["fault_relations"] = [{"from": "F01", "to": "F02", "type": "causes", "evidence": "同窗传播"}]
+        data["basic_info"]["trace_counts"] = None
+        render_report.normalize_compat(data)
+        self.assertEqual(render_report.validate(data)[0], [])
+
+        def check_metrics(expected):
+            html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+            roster = html.split('id="roster"', 1)[1].split('</table>', 1)[0]
+            for fid, scope, confidence in expected:
+                row = roster.split(f'href="#fault-{fid}"', 1)[1].split('</tr>', 1)[0]
+                self.assertIn(f'<td class="roster-scope">{scope}</td>', row)
+                self.assertIn(f'<td class="mono">{confidence}</td>', row)
+                archive = html.split(f'id="fault-{fid}"', 1)[1].split('</details>', 1)[0]
+                scope_card = archive.split('影响范围</div>', 1)[1].lstrip()
+                self.assertTrue(scope_card.startswith(f'<div class="card-value">{scope}</div>'))
+                self.assertIn(f'置信度</div><div class="card-value">{confidence}</div>', archive)
+                if confidence != "—":
+                    self.assertIn(f'置信 {confidence}</span>', archive)
+
+        check_metrics([("F01", "0.1%", "75%"), ("F02", "0%", "0%")])
+        self.assertNotIn("confidence", secondary)
+        self.assertNotIn("affected_scope", secondary)
+        primary["conclusion"].update(affected_scope_pct=None, affected_scope_desc=None, confidence=None)
+        secondary.update(affected_scope="旧范围", confidence=0.6)
+        secondary["conclusion"].update(affected_scope_pct="", confidence=None)
+        render_report.normalize_compat(data)
+        check_metrics([("F01", "—", "—"), ("F02", "旧范围", "60%")])
+        primary["conclusion"]["affected_scope_desc"] = "仅 <worker-1>"
+        check_metrics([("F01", "仅 &lt;worker-1&gt;", "—")])
+
     def test_multi_fault_sidecar_and_cards_use_primary_classification(self):
         data = report_data()
         primary = data["faults"][0]
@@ -498,7 +537,7 @@ class RenderReportCliTest(unittest.TestCase):
             type="Worker故障-进程申请不到CPU/内存/IO等资源",
             affected_scope_pct=0, affected_scope_desc="主故障范围",
         )
-        primary["confidence"] = 0.94
+        primary.update(confidence=0.94, affected_scope="旧报告范围")
         secondary = {
             **primary, "id": "F02", "role": "secondary", "confidence": 0.61,
             "conclusion": {
@@ -529,8 +568,13 @@ class RenderReportCliTest(unittest.TestCase):
                          ("软件", "Worker故障", "Worker故障-进程申请不到CPU/内存/IO等资源"))
         self.assertEqual(summary["overall_impact"], impact)
         self.assertEqual(summary["confidence"], 0.82)
+        self.assertEqual(sidecar["faults"][0]["conclusion"]["confidence"], 0.61)
+        self.assertEqual(sidecar["faults"][1]["conclusion"]["confidence"], 0.94)
+        self.assertEqual(sidecar["faults"][1]["conclusion"]["affected_scope_desc"], "主故障范围")
         self.assertEqual(sidecar["faults"][0]["conclusion"]["type"], "网卡故障-丢包")
         for fault in sidecar["faults"]:
+            self.assertNotIn("confidence", fault)
+            self.assertNotIn("affected_scope", fault)
             self.assertNotIn("first_level_label", fault["conclusion"])
             self.assertNotIn("second_level_label", fault["conclusion"])
         self.assertEqual(html.count(impact), 1)

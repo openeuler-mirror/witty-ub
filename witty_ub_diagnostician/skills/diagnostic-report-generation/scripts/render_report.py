@@ -729,7 +729,15 @@ def normalize_compat(data):
     for target in targets:
         if isinstance(target.get("conclusion"), dict):
             decision = (target.get("label_matching") or {}).get("decision") or {}
-            _compat_conclusion(target["conclusion"], decision.get("label"))
+            conclusion = _compat_conclusion(target["conclusion"], decision.get("label"))
+            if target is not data or not faults:
+                # 旧报告的逐故障指标仅在读取时迁移，保留结论中的零值。
+                confidence = target.pop("confidence", None)
+                scope = target.pop("affected_scope", None)
+                if conclusion["confidence"] is None:
+                    conclusion["confidence"] = confidence
+                if conclusion["affected_scope_pct"] in (None, "") and not _summary_text(conclusion["affected_scope_desc"]):
+                    conclusion["affected_scope_desc"] = _summary_text(scope) or None
         if isinstance(target.get("root_cause"), dict):
             _compat_root_cause(target["root_cause"])
         if isinstance(target.get("propagation"), dict):
@@ -1072,14 +1080,15 @@ def faults_line(data) -> str:
 SPEC = {
     "observations": """{"faults":[{"id":"F01","role":"primary","title":"现场现象","status":"suspected","severity":"P2","category":"latency","stage_refs":[{"operation":"GET","bucket_key":"取自摘要","name":"阶段名","status":"warn"}],"evidence_traces":[]}]}
 stage_refs.status=ok|warn|bottleneck，按证据选。可选 error_operation=GET|SET 引用该操作完整错误分布；范围更窄时传内联 error。可用内联 latency 代替 stage_refs。
-证据 trace 取完整 ID、kind、why 和适用的 status_code/failure_mode_id。其他可选项为 confidence、affected_scope、type、classification_fallback。""",
+证据 trace 取完整 ID、kind、why 和适用的 status_code/failure_mode_id。其他可选项为 type、classification_fallback。""",
     "explanation": """顶层 incident_summary、faults[{id,conclusion,root_cause,propagation,solution,error?,latency?}]、fault_relations、action_plan、experience_refs，可补 basic_info 和 statistics 的缺失字段。
 每条故障必填 conclusion.one_line_conclusion，多故障另填 incident_summary.one_line_conclusion，均须为非空文本。
+逐故障影响范围和置信度只写在 conclusion 中：affected_scope_pct（百分数，不带 %）、affected_scope_desc、confidence（0~1）。
 按 labelled.json 的 ID 写各故障一次。已生成的分类、案例、证据、统计自动保留；error/latency 只需补 conclusion 等缺失字段。""",
     "top": """顶层变量（全部为 JSON 键）
 report{title,report_id,generated_at}
 basic_info{kb_id,kb_name,log_file,operation,trace_scope,time_range_start,time_range_end,total_trace_cnt,fault_trace_cnt,fault_ratio,parse_ok,diagnosis_ok}
-faults[]{id,title,role,status,severity,confidence,category,affected_scope,conclusion,error,latency,root_cause,propagation,evidence_traces,knowledge_matches,solution,source_code,simplified,upstream,need_independent_fix}
+faults[]{id,title,role,status,severity,category,conclusion,error,latency,root_cause,propagation,evidence_traces,knowledge_matches,solution,source_code,simplified,upstream,need_independent_fix}
 incident_summary{one_line_conclusion,fault_count,primary_fault_id,secondary_fault_count,independent_fault_count,overall_impact,confidence,domain,component,type}
 fault_relations[]{from,to,type,confidence,evidence}
 action_plan[]{priority,fault_ids,action,depends_on,expected_effect,verify}

@@ -415,7 +415,7 @@ def build_draft_from_fault(
             or _text(basic.get("time_range_end"))
             else None
         ),
-        "confidence": _confidence(fault.get("confidence")),
+        "confidence": _confidence(report_phenomenon.fault_confidence(fault)),
         "evidence_json": evidence,
         "counter_evidence_json": [
             {
