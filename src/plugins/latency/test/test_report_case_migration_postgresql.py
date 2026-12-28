@@ -4,9 +4,10 @@ WITTY_REPORT_CASE_TEST_PG_DSN=postgresql://postgres:postgres@127.0.0.1:5432/post
 """
 import os
 import uuid
+from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
@@ -25,8 +26,8 @@ LEGACY_COLUMNS = (
 VERIFICATION = '{"method":"replay","closed_loop":true,"observed_result":"恢复"}'
 
 
-@pytest.mark.asyncio
-async def test_legacy_cases_keep_state_across_upgrade(monkeypatch):
+@asynccontextmanager
+async def isolated_database(monkeypatch):
     dsn = os.environ.get("WITTY_REPORT_CASE_TEST_PG_DSN")
     if not dsn:
         pytest.skip("set WITTY_REPORT_CASE_TEST_PG_DSN to run isolated upgrade drill")
@@ -47,6 +48,16 @@ async def test_legacy_cases_keep_state_across_upgrade(monkeypatch):
             await conn.run_sync(
                 lambda sync: Base.metadata.create_all(sync, tables=tables)
             )
+        yield
+    finally:
+        await PGManager.close()
+        await admin.execute(f'DROP DATABASE IF EXISTS "{database}"')
+        await admin.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_cases_keep_state_across_upgrade(monkeypatch):
+    async with isolated_database(monkeypatch):
         async with PGManager.connection() as conn:
             # 还原升级前的表结构：没有分类快照与验证历史，唯一键只按故障版本。
             for column in LEGACY_COLUMNS:
@@ -189,7 +200,76 @@ async def test_legacy_cases_keep_state_across_upgrade(monkeypatch):
                 "SELECT verification_json->>'closed_loop' "
                 "FROM diag_case_library WHERE id = 'legacy-bound'"
             )) == "true"
-    finally:
-        await PGManager.close()
-        await admin.execute(f'DROP DATABASE IF EXISTS "{database}"')
-        await admin.close()
+
+
+@pytest.mark.asyncio
+async def test_container_removes_only_owned_cases_and_cleans_indexes(monkeypatch, tmp_path):
+    from latency.database.models import (
+        DiagCaseLibrary, DiagCaseLibrarySignal, PhenomenonIndex, RagDocCleanupTask,
+        ReportImportBatch, ReportImportItem,
+    )
+    from latency.services import builtin_reports as reports
+
+    monkeypatch.setenv("WITTY_SYNC_PACKAGED_DATA", "1")
+    monkeypatch.setattr(reports, "report_root", lambda: tmp_path)
+    old, shared, new = ("report_hist_" + char * 64 for char in "abc")
+    for rid in (old, shared, new):
+        (tmp_path / f"{rid}.json").write_text("keep")
+    async with isolated_database(monkeypatch):
+        async with PGManager.session() as session:
+            session.add(ReportImportBatch(
+                batch_id="old", imported_by="previous", declared_verified=True, build_cases=True,
+                source_name=reports.DEFAULT_SOURCE_NAME, status="completed",
+            ))
+            for rid, owner in ((old, "expired"), (shared, "replaced"), (new, "current")):
+                session.add(ReportImportItem(
+                    id=owner, report_id=rid, original_name=f"{owner}.json",
+                    batch_id="old", status="imported",
+                    case_result_json=[{"case_id": owner, "status": "confirmed"},
+                                      {"case_id": "other", "status": "existing"}],
+                ))
+            for cid, rid in (("expired", old), ("replaced", shared), ("other", shared),
+                             ("user", shared), ("current", new)):
+                session.add(DiagCaseLibrary(
+                    id=cid, report_id=rid, created_by="previous", status="confirmed",
+                    confirmation_source="review" if cid == "user" else "import",
+                ))
+                session.add(DiagCaseLibrarySignal(case_id=cid, signal_type="code", signal_value="1010"))
+            for cid, rid, kind in (("expired", old, "case"), ("replaced", shared, "report")):
+                session.add(PhenomenonIndex(
+                    doc_id=cid, kind=kind, content_source=kind, report_id=rid,
+                    case_id=cid, case_no=cid, verification="verified", searchable=True,
+                    title="test", symptom="test", text="test", content_hash="a" * 64,
+                    rag_kb_id="kb", rag_doc_id=cid,
+                ))
+
+        # An index failure rolls back the card, cleanup task and case changes.
+        async def fail(*args, **kwargs):
+            raise RuntimeError("index unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(reports.PhenomenonIndexPGManager, "remove_case_pointer", fail)
+            with pytest.raises(RuntimeError, match="index unavailable"):
+                await reports.supersede_report(old, "new-operator")
+        async with PGManager.session() as session:
+            assert await session.get(DiagCaseLibrary, "expired")
+            assert (await session.get(PhenomenonIndex, "expired")).searchable
+            assert not await session.scalar(text("SELECT count(*) FROM rag_doc_cleanup_task"))
+
+        result = await reports.supersede_report(old, "new-operator")
+        assert result["deleted_cases"] == ["expired"]
+        assert not (tmp_path / f"{old}.json").exists()
+        assert (await reports.supersede_report(old, "new-operator"))["deleted_cases"] == []
+        result = await reports.supersede_report(shared, "new-operator")
+        assert result["deleted_cases"] == ["replaced"]
+        assert result["retained_cases"] == ["other", "user"]
+        assert (tmp_path / f"{shared}.json").exists() and (tmp_path / f"{new}.json").exists()
+        async with PGManager.session() as session:
+            expected = {"user", "other", "current"}
+            assert set(await session.scalars(select(DiagCaseLibrary.id))) == expected
+            assert set(await session.scalars(select(DiagCaseLibrarySignal.case_id))) == expected
+            assert set(await session.scalars(select(RagDocCleanupTask.rag_doc_id))) == {"expired"}
+            removed = await session.get(PhenomenonIndex, "expired")
+            assert not removed.enabled and not removed.searchable and removed.case_id is None
+            retained = await session.get(PhenomenonIndex, "replaced")
+            assert retained.enabled and retained.case_id is None and retained.case_no is None

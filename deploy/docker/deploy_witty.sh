@@ -518,8 +518,11 @@ TZ_ENV_ARGS=(-e "TZ=${WITTY_TZ}")
 # 受控审核：仅在启用时注入后端容器，关闭时保持后端的请求体操作人默认行为
 REVIEW_ENV_ARGS=()
 REPORT_IMPORT_ENV_ARGS=()
+if [ "$ROLE" != "frontend" ]; then
+    REPORT_IMPORT_ENV_ARGS+=(-e "WITTY_BUILTIN_REPORTS=${WITTY_BUILTIN_REPORTS:-1}")
+fi
 if [ "$ROLE" != "frontend" ] && [ -n "${WITTY_REPORT_IMPORT_ROOTS:-}" ]; then
-    REPORT_IMPORT_ENV_ARGS=(-e "WITTY_REPORT_IMPORT_ROOTS=${WITTY_REPORT_IMPORT_ROOTS}")
+    REPORT_IMPORT_ENV_ARGS+=(-e "WITTY_REPORT_IMPORT_ROOTS=${WITTY_REPORT_IMPORT_ROOTS}")
 fi
 if [ "$WITTY_REQUIRE_TRUSTED_OPERATOR" = "true" ] && [ "$ROLE" != "frontend" ]; then
     REVIEW_ENV_ARGS=(-e "WITTY_REQUIRE_TRUSTED_OPERATOR=true")
@@ -695,8 +698,10 @@ fi
 
 # Check cached tags too. Never stop a working container for an old image.
 has_report_runtime() {
+    local runtime=--report-runtime-v3
+    if [ "$ROLE" = frontend ]; then runtime=--report-runtime-v2; fi
     docker run --rm --network none --entrypoint /bin/bash "$1" \
-        /usr/local/bin/verify_report_runtime.sh --report-runtime-v2 "$ROLE"
+        /usr/local/bin/verify_report_runtime.sh "$runtime" "$ROLE"
 }
 
 # Step 1: 检查/拉取镜像
@@ -1208,11 +1213,21 @@ while :; do
     RUNNING="${STATE%%|*}"
     HEALTH="${STATE#*|}"
     [ -n "$HEALTH" ] || HEALTH="none"
-    if [ "$HEALTH" = "healthy" ]; then
-        break
-    fi
     if [ "$RUNNING" != "running" ] || [ "$HEALTH" = "none" ]; then
         wait_failed "state=${RUNNING}, health=${HEALTH}"
+    fi
+    REPORT_STATUS=disabled
+    if [ "$ROLE" != frontend ]; then
+        REPORT_STATUS=$(docker exec "$CONTAINER_NAME" cat /var/witty-ub/.builtin-reports-status 2>/dev/null || true)
+        case "$REPORT_STATUS" in
+            failed*) log_error "${REPORT_STATUS#failed }"; exit 1 ;;
+            importing) [ "$WAITED" -ne 0 ] || log_info "正在等待内置报告同步完成..." ;;
+            ready|disabled) ;;
+            *) if [ "$HEALTH" = healthy ]; then wait_failed "无法读取内置报告同步状态"; fi ;;
+        esac
+    fi
+    if [ "$HEALTH" = healthy ] && [ "$REPORT_STATUS" != importing ]; then
+        break
     fi
     if [ "$HEALTH" = "unhealthy" ]; then
         if [ -z "$UNHEALTHY_SINCE" ]; then
@@ -1227,7 +1242,7 @@ while :; do
     fi
     sleep 3
     WAITED=$((WAITED + 3))
-    printf "  waiting... %3ds (health: %s)\r" "$WAITED" "$HEALTH"
+    printf "  waiting... %3ds (health: %s, reports: %s)\r" "$WAITED" "$HEALTH" "$REPORT_STATUS"
 done
 echo ""
 log_ok "witty-ub (${ROLE}) is healthy!"

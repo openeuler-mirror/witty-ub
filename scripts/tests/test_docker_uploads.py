@@ -61,6 +61,9 @@ class DockerUploadsTest(unittest.TestCase):
             self.assertIn(f"src/plugins/latency/task/{filename}.py", rpm)
         self.assertEqual(rpm.count("COPY --from=report-runtime / /"), 2)
         runtime = rpm.split("FROM scratch AS report-runtime", 1)[1].split("\nFROM ", 1)[0]
+        for module in ("access/builtin_reports_cli", "services/builtin_reports", "services/report_import",
+                       "services/fault_classifier"):
+            self.assertIn(f"src/plugins/latency/{module}.py", runtime)
         self.assertIn("COPY witty_ub_diagnostician/skills/case-matching/assets/default_label_policy/ "
                       "/var/witty-ub/classifier-runtime/assets/default_label_policy/", runtime)
         self.assertIn("COPY data/builtin-reports/builtin-diagnostic-reports.zip "
@@ -74,7 +77,6 @@ class DockerUploadsTest(unittest.TestCase):
     def test_cached_old_image_skipped_and_explicit_old_image_rejected(self):
         command = DEPLOY[DEPLOY.index("has_report_runtime()"):DEPLOY.index("# Step 2: 验证镜像")]
         harness = '''
-ROLE=frontend
 LOCAL_ROLE_IMAGE=old
 HARBOR_ROLE_IMAGE=new
 log_ok() { :; }
@@ -84,14 +86,65 @@ log_error() { :; }
 docker() {
     case "$1" in
         image) return 0 ;;
-        run) [[ "$*" == *" new /usr/local/bin/verify_report_runtime.sh --report-runtime-v2 frontend" ]] ;;
+        run) [[ "$*" == *" new /usr/local/bin/verify_report_runtime.sh --report-runtime-$VERSION $ROLE" ]] ;;
         *) exit 23 ;;
     esac
 }
 '''
-        for explicit in ("", "old"):
-            proc = subprocess.run(
-                ["bash", "-ec", harness + command + '\ntest "$SELECTED_IMAGE" = new'],
-                env={"CUSTOM_IMAGE": explicit}, capture_output=True, text=True,
-            )
-            self.assertEqual(proc.returncode, 1 if explicit else 0, proc.stderr)
+        for role, version in (("frontend", "v2"), ("backend", "v3"), ("all", "v3")):
+            for explicit in ("", "old"):
+                proc = subprocess.run(
+                    ["bash", "-ec", harness + command + '\ntest "$SELECTED_IMAGE" = new'],
+                    env={"CUSTOM_IMAGE": explicit, "ROLE": role, "VERSION": version},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 1 if explicit else 0, proc.stderr)
+
+    def test_builtin_import_errors_reach_container_health_and_deployment(self):
+        entry = (ROOT / "docker/entrypoint.sh").read_text()
+        functions = entry[entry.index("import_builtin_reports()"):entry.index("wait_backend_ready()")]
+        wait_loop = DEPLOY[DEPLOY.index("# 3.7 等待健康"):DEPLOY.index("# ---------- 逐链路")]
+        harness = '''
+ROLE=backend
+CONTAINER_NAME=test
+log_info() { echo "$*"; }
+log_error() { echo "$*" >&2; }
+log_ok() { echo "$*"; }
+docker() {
+    case "$1" in
+        inspect) echo 'running|healthy' ;;
+        exec) cat "$WITTY_DIR/.builtin-reports-status" ;;
+        *) exit 23 ;;
+    esac
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "latency/.venv/bin/python"
+            fake.parent.mkdir(parents=True)
+            fake.write_text('#!/bin/bash\necho detail\nexit "$CODE"\n')
+            fake.chmod(0o755)
+            seed = root / "seed.zip"
+            status = root / ".builtin-reports-status"
+            (root / "logs").mkdir()
+            functions = functions.replace("/var/log/witty-ub", tmp + "/logs")
+            for code in ("missing", "10", "11", "1", "0"):
+                if code != "missing":
+                    seed.write_bytes(b"new")
+                env = dict(WITTY_DIR=tmp, WITTY_ROLE="backend", WITTY_BUILTIN_REPORT_ARCHIVE=str(seed),
+                           WITTY_BUILTIN_REPORT_DIR=tmp, REPORT_SYNC_STATUS=str(status), CODE=code)
+                result = subprocess.run(["bash", "-ec", functions + '\nsync_builtin_reports\nwait "$!"'],
+                                        env=env, capture_output=True, text=True, timeout=5)
+                deploy = subprocess.run(["bash", "-ec", harness + wait_loop], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                if code == "0":
+                    self.assertEqual(status.read_text().strip(), "ready")
+                    self.assertEqual(deploy.returncode, 0, deploy.stderr)
+                    continue
+                check = subprocess.run(["bash", str(ROOT / "docker/healthcheck.sh")], env=env,
+                                       capture_output=True, text=True, timeout=5)
+                for proc in (result, check, deploy):
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("内置报告同步失败", proc.stderr)
+                    self.assertIn("builtin_report_import.log", proc.stderr)
+                self.assertNotIn("is healthy!", deploy.stdout)
