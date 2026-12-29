@@ -8,6 +8,7 @@ const state = ref<ClassifierTrainingStatus | null>(null)
 const unavailable = ref(false)
 const retrying = ref(false)
 const notice = computed(() => classifierTrainingNotice(state.value, unavailable.value))
+const showAlert = computed(() => notice.value.tone === 'danger' || state.value?.status === 'insufficient_data')
 let timer: ReturnType<typeof setTimeout> | undefined
 let controller: AbortController | undefined
 let mounted = false
@@ -39,8 +40,8 @@ onBeforeUnmount(() => { mounted = false; sequence++; controller?.abort(); if (ti
 </script>
 
 <template>
-  <aside class="classifier-training" :class="notice.tone" :role="['failed', 'insufficient_data'].includes(state?.status ?? '') ? 'alert' : 'status'" aria-live="polite" :aria-busy="notice.busy">
-    <span class="training-icon" :class="{ spinning: notice.busy }" aria-hidden="true">{{ notice.busy ? '◌' : ['failed', 'insufficient_data'].includes(state?.status ?? '') ? '!' : '✓' }}</span>
+  <aside class="classifier-training" :class="notice.tone" :role="showAlert ? 'alert' : 'status'" aria-live="polite" :aria-busy="notice.busy">
+    <span class="training-icon" :class="{ spinning: notice.busy }" aria-hidden="true">{{ notice.busy ? '◌' : showAlert ? '!' : '✓' }}</span>
     <div class="training-copy">
       <strong>{{ notice.title }}</strong>
       <p v-if="notice.detail">{{ notice.detail }}</p>

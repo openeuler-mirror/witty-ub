@@ -49,7 +49,7 @@ allowed-tools: >
 
 ```bash
 cd witty_ub_diagnostician/skills/case-matching/scripts
-python3 match_cases.py /tmp/case_match/features.json --top 5 --json /tmp/case_match/result.json
+python3 match_cases.py "${work:?}/features.json" --top 5 --json "$work/result.json"
 ```
 
 | 来源 | 召回与引用规则 |

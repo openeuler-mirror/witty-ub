@@ -3,8 +3,9 @@
 已有报告用于案例匹配时，不必重生成报告。调用共用提取器导出独立特征文件：
 
 ```bash
+: "${work:?请先设置本任务的独立工作目录}"
 python3 scripts/export_evidence.py --report /path/report.json \
-  --log-dir /path/raw_logs --out /tmp/baseline.json
+  --log-dir /path/raw_logs --out "$work/baseline.json"
 # 默认legacy-evidence-v1；单故障候选可加 --fault-index 0。
 # 同时自动生成 .structured.json、.raw.json 和 .mined.json，匹配时自动读取。
 ```
@@ -39,8 +40,9 @@ LOO 与观测校验工具在仓库根目录的 `scripts/fault_label_loo/` 维护
 例如在case-matching的scripts目录执行：
 
 ```bash
-python3 match_baseline.py --query /tmp/baseline.json \
-  --cases /path/cases.json --out /tmp/matches.json
+: "${work:?请先设置本任务的独立工作目录}"
+python3 match_baseline.py --query "$work/baseline.json" \
+  --cases /path/cases.json --out "$work/matches.json"
 ```
 
 普通匹配以新增数值分类器为主，全特征余弦 K4 为参照和退化；缺少日志数值时明确记录退化原因。

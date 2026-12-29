@@ -54,7 +54,8 @@
 ```
 
 ```bash
-python3 scripts/error_features.py /tmp/error_snapshots.json /tmp/error.json
+: "${work:?请先设置本任务的独立工作目录}"
+python3 scripts/error_features.py "$work/error_snapshots.json" "$work/error.json"
 python3 scripts/render_report.py --spec error
 # 可选 --top-n 1~10（默认 5），--max-windows 1~120（默认 48）
 ```

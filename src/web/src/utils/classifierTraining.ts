@@ -17,6 +17,9 @@ export type ClassifierTrainingStatus = {
 export const classifierTrainingNotice = (state: ClassifierTrainingStatus | null, unavailable = false) => {
   if (unavailable) return { tone: 'warning', title: '故障分类器状态暂不可用', detail: '请稍后刷新确认训练状态。', busy: false }
   if (!state) return { tone: 'muted', title: '正在读取故障分类器状态…', detail: '', busy: false }
+  if (state.status === 'import_failed') {
+    return { tone: 'danger', title: '内置报告同步失败', detail: state.message.replace(/^内置报告同步失败，/, ''), busy: false }
+  }
   const titles: Record<string, string> = {
     idle: '故障分类器已就绪', importing: '正在导入预置报告',
     pending: '待核对分类器训练语料', training: '正在更新故障分类器',

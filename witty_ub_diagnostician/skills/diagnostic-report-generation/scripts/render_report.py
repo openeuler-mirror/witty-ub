@@ -11,7 +11,7 @@
     - 默认输出 <WITTY_REPORT_DIR>/<kb_id>/report_<kb_id>_<时间戳>.html，同目录写
       同名侧车 .json（原样报告数据，供前端列表展示与复现渲染）。
       WITTY_REPORT_DIR 未设置时回落 /tmp/reports（本地调试用）。
-    - 显式传 out.html 时按该路径输出，侧车写到同目录同名。
+    - 同秒发布自动追加序号。显式传 out.html 时若目标已占用，拒绝覆盖。
     - 若标签 JSON 旁存在同名 ``.matching`` 观测旁车目录（标签步骤产出），渲染会把
       它复制到报告同目录的 ``<stem>.matching/``，使 HTML / 侧车 / 观测旁车同目录，
       供自动训练与重渲染按原文复用；没有旁车时该步骤自动跳过。
@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager, ExitStack
 from decimal import Decimal, ROUND_HALF_UP
+import fcntl
 import html as html_lib
 from html.parser import HTMLParser
 import json
@@ -37,7 +39,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import NamedTuple
+from tempfile import TemporaryDirectory
 
 from error_features import validate_error
 from fault_observations import add_explanation
@@ -83,11 +85,6 @@ CONFIDENCE_LABELS = {
     "verylow": 0.10,
     "极低": 0.10,
 }
-
-# 清理旧报告时保留的状态：已确认报告是案例与证据锚点回指的原文。
-CLEANUP_PROTECTED_STATUS = "confirmed"
-CLEANUP_PAGE_SIZE = 100
-CLEANUP_TIMEOUT = 5.0
 
 REQUIRED_TOP = ("report", "basic_info", "statistics", "workflow")
 
@@ -1437,43 +1434,6 @@ def check_rendered_sections(data, html):
         raise Fatal("HTML 自检发现缺少内容: " + "、".join(missing), "核对相应数据与模板字段")
 
 
-def output_path(args, data: dict) -> Path:
-    if args.out:
-        return Path(args.out)
-    slug = kb_slug(args.kb_id or (data.get("basic_info") or {}).get("kb_id"))
-    base = f"report_{slug}_{time.strftime('%Y%m%d_%H%M%S')}"
-    result = report_root() / slug / f"{base}.html"
-    seq = 0
-    while result.exists() or (
-        not args.no_sidecar and result.with_suffix(".json").exists()
-    ):
-        seq += 1
-        result = result.with_name(f"{base}_{seq}.html")
-    return result
-
-
-def write_report_files(
-    data: dict, html: str, out_path: Path, no_sidecar: bool
-) -> Path | None:
-    """Persist an already-rendered report and its optional source sidecar."""
-    sidecar_path = None if no_sidecar else out_path.with_suffix(".json")
-    try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(html, encoding="utf-8")
-        if sidecar_path is not None:
-            payload = json.dumps(
-                sidecar_payload(data, out_path), ensure_ascii=False, indent=2
-            )
-            sidecar_path.write_text(payload + "\n", encoding="utf-8")
-    except OSError as exc:
-        raise Fatal(
-            f"写盘失败: {exc}",
-            f"确认 {out_path.parent} 可写（WITTY_REPORT_DIR={report_root()}），或显式传 out 路径",
-            code=5,
-        ) from exc
-    return sidecar_path
-
-
 def companion_directory(data_path: Path) -> Path | None:
     """定位观测旁车目录：与标签 JSON 同名的 ``.matching``（标签步骤写在其旁边）。"""
     if data_path.parent.name.endswith(".matching"):
@@ -1482,136 +1442,78 @@ def companion_directory(data_path: Path) -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
-def relocate_companions(data_path: Path, out_path: Path) -> Path | None:
-    """把观测旁车放到与报告同目录的 ``<stem>.matching/``，供训练与重渲染按原文复用。
-
-    标签步骤（``generate_report.py``）把观测旁车写在标签 JSON 旁边；渲染在此把它们
-    复制到最终报告目录，使 ``.html`` / ``.json`` / 旁车同目录。旁车已经在位时不动，
-    复制而非搬移，保证同一份标签 JSON 可以重复渲染。
-    """
-    source = companion_directory(data_path)
-    if source is None:
-        return None
-    target = out_path.with_name(out_path.stem + ".matching")
-    if source.resolve() != target.resolve():
-        try:
-            shutil.copytree(source, target, dirs_exist_ok=True)
-        except OSError as exc:
-            raise Fatal(
-                f"观测旁车写盘失败: {exc}",
-                f"从 {source} 复制到 {target}",
-                code=5,
-            ) from exc
-    return target
-
-
-class CleanupOutcome(NamedTuple):
-    removed: list[str]
-    kept: dict[str, str]
-    error: str | None
-
-
-class CleanupStateUnavailable(RuntimeError):
-    """旧报告的确认状态取不到；据此拒绝删除。"""
-
-
-def report_states(kb_id: str) -> dict[str, dict]:
-    """该资产库下每份报告的列表项（含 review_status / case_count）。
-
-    确认与绑案状态只存在于后端库里，报告目录里只有 HTML 与侧车，所以清理前
-    必须回查一次列表接口。
-    """
-    base = (os.environ.get("WITTY_API_BASE") or "").strip().rstrip("/")
-    if not base:
-        raise CleanupStateUnavailable("WITTY_API_BASE 未设置")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    states: dict[str, dict] = {}
-    page = 1
-    while True:
-        payload = json.dumps(
-            {"kb_id": kb_id, "page_cnt": CLEANUP_PAGE_SIZE, "page_num": page}
-        ).encode("utf-8")
-        request = urllib.request.Request(
-            f"{base}/diagnostic_report/list",
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-        )
-        with opener.open(request, timeout=CLEANUP_TIMEOUT) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        result = body.get("result") if isinstance(body, dict) else None
-        result = result if isinstance(result, dict) else {}
-        items = [
-            item
-            for item in result.get("items") or []
-            if isinstance(item, dict) and item.get("report_id")
-        ]
-        for item in items:
-            states[str(item["report_id"])] = item
-        if len(items) < CLEANUP_PAGE_SIZE or len(states) >= int(result.get("total") or 0):
-            return states
-        page += 1
-
-
-def keep_reason(item: dict | None) -> str | None:
-    """旧报告必须保留的原因；返回 None 表示可以清理。"""
-    if item is None:
-        return "确认状态未知"
-    status = str(item.get("review_status") or "")
-    if status == CLEANUP_PROTECTED_STATUS:
-        return "已确认"
-    if int(item.get("case_count") or 0) > 0:
-        return "已绑定确认案例"
-    return None
-
-
-def cleanup_old_reports(
-    out_path: Path, slug: str, *, remove_sidecar: bool = True
-) -> CleanupOutcome:
-    """删除同知识库目录下的旧报告与侧车。
-
-    已确认报告是案例与证据锚点回指的原文，已绑定确认案例的报告同理，两者一律
-    保留；状态取不到时（接口不可用、报告不在列表里）同样保留 —— 清理只是可选
-    动作，删掉的原文不可恢复。
-    """
-    olds = [
-        path
-        for path in sorted(out_path.parent.glob(f"report_{slug}_*.html"))
-        if path.resolve() != out_path.resolve()
-    ]
-    if not olds:
-        return CleanupOutcome([], {}, None)
-
+@contextmanager
+def publication_lock(parent: Path):
+    """锁住目录本身，所有写入者共用同一把锁，进程退出时自动释放。"""
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        states = report_states(slug)
-    except (CleanupStateUnavailable, OSError, ValueError) as exc:
-        return CleanupOutcome(
-            [], {path.stem: "确认状态未知" for path in olds}, str(exc) or type(exc).__name__
-        )
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
-    removed: list[str] = []
-    kept: dict[str, str] = {}
-    error = None
-    for old in olds:
-        reason = keep_reason(states.get(old.stem))
-        if reason is not None:
-            kept[old.stem] = reason
-            continue
-        try:
-            old.unlink(missing_ok=True)
-            if remove_sidecar:
-                old.with_suffix(".json").unlink(missing_ok=True)
-                shutil.rmtree(
-                    old.with_name(old.stem + ".matching"), ignore_errors=True
-                )
-        except OSError as exc:
-            kept[old.stem] = f"删除失败: {exc}"
-            error = error or str(exc)
-            continue
-        removed.append(old.name)
-    return CleanupOutcome(removed, kept, error)
+
+def commit_files(files: list[tuple[Path, Path]]) -> None:
+    """调用者已持有发布锁。提交失败时只撤回本次已经移出的文件。"""
+    with ExitStack() as rollback:
+        for source, target in files:
+            source.rename(target)
+            rollback.callback(target.rename, source)
+        rollback.pop_all()
+
+
+def available_path(requested: Path, *, explicit: bool) -> Path:
+    """在发布锁内选名。即使只有孤立侧车，也不能让另一份报告认领它。"""
+    candidate = requested
+    seq = 0
+    while any(os.path.lexists(path) for path in {
+        candidate, candidate.with_suffix(".html"), candidate.with_suffix(".json"), candidate.with_suffix(".matching")
+    }):
+        if explicit:
+            raise Fatal(f"报告或同名侧车已存在: {requested}", "请指定新路径或省略输出路径", code=5)
+        seq += 1
+        candidate = requested.with_name(f"{requested.stem}_{seq}{requested.suffix}")
+    return candidate
+
+
+def publish_report(args, data: dict, html: str, data_path: Path) -> tuple[Path, Path | None, Path | None]:
+    """独立暂存，按目录串行选名和发布。后端通过 HTML 枚举报告，因此最后发布 HTML。"""
+    if args.out:
+        requested = Path(args.out)
+        if requested.suffix.lower() in {".json", ".matching"}:
+            raise Fatal("HTML 输出路径不能使用侧车扩展名", code=5)
+    else:
+        slug = kb_slug(args.kb_id or (data.get("basic_info") or {}).get("kb_id"))
+        requested = report_root() / slug / f"report_{slug}_{time.strftime('%Y%m%d_%H%M%S')}.html"
+    parent = requested.parent
+    source = None if args.no_sidecar else companion_directory(data_path)
+    if source is not None and parent.resolve().is_relative_to(source.resolve()):
+        raise Fatal("报告输出目录不能位于输入观测目录内", code=5)
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=parent, prefix=".publish-") as tmp:
+            stage = Path(tmp)
+            (stage / "report.html").write_text(html, encoding="utf-8")
+            if source is not None:
+                shutil.copytree(source, stage / "matching")
+
+            # 同文件系统内重命名，锁只覆盖选名和提交，不阻塞其他任务的渲染和观测复制。
+            with publication_lock(parent):
+                out = available_path(requested, explicit=bool(args.out))
+                sidecar = None if args.no_sidecar else out.with_suffix(".json")
+                matching = out.with_suffix(".matching") if source is not None else None
+                files = []
+                if matching is not None:
+                    files.append((stage / "matching", matching))
+                if sidecar is not None:
+                    payload = json.dumps(sidecar_payload(data, out), ensure_ascii=False, indent=2)
+                    (stage / "report.json").write_text(payload + "\n", encoding="utf-8")
+                    files.append((stage / "report.json", sidecar))
+                files.append((stage / "report.html", out))
+                commit_files(files)
+                return out, sidecar, matching
+    except OSError as exc:
+        raise Fatal(f"写盘失败: {exc}", f"确认 {parent} 可写", code=5) from exc
 
 
 def print_warnings(warnings: list[str]) -> None:
@@ -1754,11 +1656,7 @@ def main(argv=None) -> int:
         html = render_report_html(data, template_path, data_path)
         if args.check_sections:
             check_rendered_sections(data, html)
-        out_path = output_path(args, data)
-        sidecar_path = write_report_files(data, html, out_path, args.no_sidecar)
-        companion_path = (
-            None if args.no_sidecar else relocate_companions(data_path, out_path)
-        )
+        out_path, sidecar_path, companion_path = publish_report(args, data, html, data_path)
     except Fatal as exc:
         return print_fatal(exc)
 
@@ -1774,23 +1672,6 @@ def main(argv=None) -> int:
     print("  故障 " + faults_line(data))
     print("  统计 " + stats_line(data))
     print_warnings(warnings)
-
-    # 渲染成功且已落盘：清理同知识库目录下的旧报告。仅匹配 report_<slug>_*
-    # 前缀，不影响同目录下其它知识库的报告；已确认与已绑案的旧报告保留。
-    slug = kb_slug(args.kb_id or (data.get("basic_info") or {}).get("kb_id"))
-    outcome = cleanup_old_reports(out_path, slug, remove_sidecar=not args.no_sidecar)
-    if outcome.removed:
-        print(
-            f"  清理旧报告 {len(outcome.removed)} 份（仅保留最新）："
-            + ", ".join(sorted(outcome.removed))
-        )
-    if outcome.kept:
-        detail = "、".join(
-            f"{rid}（{reason}）" for rid, reason in sorted(outcome.kept.items())
-        )
-        print(f"  保留旧报告 {len(outcome.kept)} 份：{detail}")
-    if outcome.error:
-        print(f"  ⚠ 未清理旧报告：{outcome.error}", file=sys.stderr)
 
     return 0
 

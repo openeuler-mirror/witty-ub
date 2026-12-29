@@ -126,8 +126,9 @@ class ErrorFeaturesTest(unittest.TestCase):
     def test_render_empty_zero_and_simplified_fault(self):
         data = report_data(build_error({"series": [empty_series()]}))
         with tempfile.TemporaryDirectory() as temp:
-            source, output = Path(temp) / "data.json", Path(temp) / "report.html"
+            source = Path(temp) / "data.json"
             for simplified in (False, True):
+                output = Path(temp) / f"report-{simplified}.html"
                 data["faults"][0]["simplified"] = simplified
                 source.write_text(json.dumps(data), encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
@@ -232,7 +233,8 @@ class ErrorFeaturesTest(unittest.TestCase):
                 self.assertEqual(sidecar.get("error", sidecar.get("faults", [{}])[0].get("error")), error)
                 if payload is mixed:
                     self.assertIn("时延阶段定位", html)
-            for payload in (report_data(None), {**flat, "error": None}):
+            for index, payload in enumerate((report_data(None), {**flat, "error": None})):
+                output = Path(temp) / f"no-error-{index}.html"
                 source.write_text(json.dumps(payload), encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(render_report.main([str(source), str(output)]), 0)

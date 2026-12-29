@@ -388,16 +388,14 @@ docker run --rm -v witty-ub-opencode-data:/data -v /tmp/opencode-data:/src:ro \
 ### 内置定界报告
 
 镜像内置一份定界报告压缩包（仓库 `data/builtin-reports/builtin-diagnostic-reports.zip`），
-后端与一体容器启动时检查预置报告是否已导入：
+后端与一体容器每次启动时都会核对当前镜像自带的报告版本。升级时无需清空数据库或数据卷。
 
-1. 镜像内 `/usr/share/witty-ub/builtin-reports/reports.zip` 是只读种子；
-2. 种子与卷内 `/var/witty-ub/builtin-reports/reports.zip` 哈希不同时替换生效副本；
-3. 后台导入生效副本，成功后把压缩包哈希写入 `import-state.json`；
-4. 普通升级和重启保留已导入报告及案例的确认和归档状态。清理数据库和运行数据卷后，重新导入当前安装包的预置报告。
+1. 入口脚本将镜像内 `/usr/share/witty-ub/builtin-reports/reports.zip` 同步到卷内 `/var/witty-ub/builtin-reports/reports.zip`。
+2. 导入器核对压缩包哈希、`import-state.json` 和数据库记录。版本一致、上次导入完成且报告索引齐全时跳过重复导入。压缩包变化、上次导入不完整或报告索引缺失时重新导入。
+3. 新版完整导入后，系统根据上次导入状态和内置批次记录，物理删除过期内置案例和匹配信号，解除索引关联并移除不再使用的旧报告文件。用户自行建立的案例及其引用的报告会保留。已有诊断报告中的案例摘要仍可阅读，已删除的案例 ID 无法再用于查询详情。
+4. 后台训练服务使用当前镜像的参考特征库。已有模型在新模型发布前继续提供服务。
 
-导入在后台执行，不阻塞容器启动，日志见 `/var/log/witty-ub/builtin_report_import.log`。
-报告按内容寻址：修正后的报告是新 ID，上一版本记录在状态文件中的报告会被归档其案例
-并移除报告文件，避免同一份文档留下两个版本。
+导入在后台执行，`deploy/docker/deploy_witty.sh` 会等待同步结果。导入异常或部分失败时，部署命令返回非零状态，容器日志和案例库页面显示告警，容器健康检查失败。系统暂停自动训练，已导入的部分记录可能可见。请检查容器内 `/var/log/witty-ub/builtin_report_import.log` 和 `/var/witty-ub/builtin-reports/import-state.json`，排除原因后重启后端或一体容器重试。
 
 替换内容只需更新仓库压缩包（文件名保持不变）并重新构建镜像；`WITTY_BUILTIN_REPORTS=0`
 可关闭自动导入，`WITTY_BUILTIN_REPORT_OPERATOR` 指定导入人（默认 `builtin-reports`）。

@@ -431,6 +431,31 @@ class ReportCatalogTests(unittest.TestCase):
             self.assertIn('故障类型依据：字典兜底（待核实）', html)
             self.assertNotIn(WORKER_EXIT, html)
 
+    def test_label_collision_keeps_the_first_tasks_observations(self):
+        payload = worker_report()
+        payload["basic_info"]["kb_id"] = None
+        payload["faults"][0]["evidence_traces"][0]["status_code"] = "9"
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            draft = root / "draft.json"
+            draft.write_text(json.dumps(payload))
+            cases = root / "cases.json"
+            cases.write_text(json.dumps(worker_cases()))
+            output = root / "labelled.json"
+            args = [str(draft), str(output), "--cases", str(cases), "--labels-only"]
+            self.assertEqual(generate_report.main(args), 0)
+            first = output.read_bytes()
+            observation = root / "labelled.matching/report.json"
+            self.assertTrue(observation.is_file())
+            observation.write_text("first task")
+            payload["report"]["title"] = "second task"
+            draft.write_text(json.dumps(payload))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(generate_report.main(args), 5)
+            self.assertEqual(output.read_bytes(), first)
+            self.assertEqual(observation.read_text(), "first task")
+            self.assertFalse(list(root.glob("witty-report-*")))
+
     def test_agent_report_command_renders_the_rule_label(self):
         cases = worker_cases()
         payload = worker_report()
@@ -440,8 +465,7 @@ class ReportCatalogTests(unittest.TestCase):
             root = Path(tmp)
             (root/'draft.json').write_text(json.dumps(payload))
             (root/'cases.json').write_text(json.dumps({'cases': cases}))
-            with contextlib.redirect_stdout(io.StringIO()), patch.object(render_report, 'cleanup_old_reports',
-                    return_value=render_report.CleanupOutcome([], {}, None)):
+            with contextlib.redirect_stdout(io.StringIO()):
                 code = generate_report.main([str(root/'draft.json'), str(root/'report.html'),
                                              '--cases', str(root/'cases.json')])
             self.assertEqual(code, 0)

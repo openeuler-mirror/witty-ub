@@ -22,7 +22,7 @@
   fault_classifier/                    # 运行数据，普通升级保留
     active.json                        # 当前发布版本
     training.json                      # 已确认案例指纹、训练状态及已接管来源
-    seed/                              # 本次安装固定的内置训练基线
+    seed/                              # 源码及直接安装 RPM 时固定的训练基线
     versions/<version>/
       numeric_classifier.json.gz       # 重训权重；数据不足的版本不含此文件
       cosine_bank.json.gz
@@ -45,7 +45,9 @@ python3 -BS witty_ub_diagnostician/skills/diagnostic-report-generation/scripts/v
     --archive data/builtin-reports/builtin-diagnostic-reports.zip
 ```
 
-`Dockerfile.rpm` 从当前源码覆盖镜像中的报告脚本、分类器资源和内置报告压缩包，然后校验最终文件。基础 RPM 仍需支持分类器状态查询、异常 Trace 查询和报告日志接口。直接安装 RPM 时仍需使用包含最新资源的包。
+`Dockerfile.rpm` 从当前源码覆盖镜像中的报告脚本、内置报告导入服务、训练服务、分类器资源和报告压缩包，然后校验最终文件。基础 RPM 仍需支持分类器状态查询、异常 Trace 查询和报告日志接口。直接安装 RPM 时仍需使用包含最新资源的包。
+
+启用自动导入的容器每次启动都核对镜像自带的报告包，并使用镜像内配套的训练基线，保留模型卷上原有的 `seed/` 和已发布版本。同步失败时暂停自动训练，分类器状态接口返回 `import_failed`。排查方法见[内置定界报告](../docs/deployment/08-container.md#内置定界报告)。
 
 源码部署在启动时创建运行目录并赋予部署用户写权限；nohup 与 systemd 使用相同路径。
 Agent 的报告根目录也与后端统一为 `/var/witty-ub/reports`，可以同时为两端设置 `WITTY_REPORT_DIR` 覆盖。

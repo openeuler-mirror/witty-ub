@@ -481,9 +481,11 @@ def main(argv=None):
         parser.error('标签输出不能覆盖观测输入')
     if args.labels_only and output.resolve() == args.data.resolve():
         parser.error('标签输出不能覆盖输入原稿')
-    # 自动发布时由渲染器在校验成功后确定正式文件名。需补分类的中间稿留在临时目录。
-    work = (output.with_name(output.stem + '.matching') if output is not None else
-            Path(mkdtemp(prefix='witty-report-', suffix='.matching')))
+    # 分类过程始终独立。标签模式在目标文件系统上暂存，完成后再一起发布标签和观测。
+    if args.labels_only:
+        output.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(mkdtemp(prefix='witty-report-', dir=output.parent if args.labels_only else None))
+    work = stage / 'observations.matching'
     try:
         api = args.api_base or os.environ.get('WITTY_API_BASE')
         if (plan or args.observations) and not (args.cases and args.log_dir):
@@ -534,8 +536,18 @@ def main(argv=None):
         path = " → ".join(conclusion[key] for key in CLASSIFICATION_FIELDS)
         print(f"{fault.get('id') or 'conclusion'}: {path}（域与组件由脚本确定；类型来源 {selection.get('method', '未记录')}；分类完整）", file=sys.stderr)
     if args.labels_only:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(labelled_path.read_text())
+        try:
+            shutil.copyfile(labelled_path, stage / 'labels.json')
+            with render_report.publication_lock(output.parent):
+                render_report.available_path(output, explicit=True)
+                render_report.commit_files([(work, output.with_suffix('.matching')),
+                                            (stage / 'labels.json', output)])
+        except render_report.Fatal as exc:
+            return render_report.print_fatal(exc)
+        except OSError as exc:
+            return render_report.print_fatal(render_report.Fatal(f"标签写盘失败: {exc}", code=5))
+        finally:
+            shutil.rmtree(stage)
         print(output)
         return 0
     render_args = [str(labelled_path)]
@@ -549,8 +561,8 @@ def main(argv=None):
             return validation
         render_args.append('--check-sections')
     status = render_report.main(render_args)
-    if status == 0 and output is None:
-        shutil.rmtree(work)
+    if status == 0:
+        shutil.rmtree(stage)
     return status
 
 

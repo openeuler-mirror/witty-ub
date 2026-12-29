@@ -39,10 +39,11 @@ allowed-tools: >
 复用同范围证据；手动补查前按[查询 API 速查](../case-matching/references/QUERY_API.md)取必填参数、可用筛选与响应字段。KVCache 固定取证在独立工作目录执行一次，核验知识库、日志列表，按 GET/SET 分取归因桶、错误码、Pod、链路和适用的错误分布，收集时间热点；命中错误码时附代表 trace 与关联日志。
 
 ```bash
-work=$(mktemp -d)
 scripts="${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/diagnostic-report-generation/scripts"
-python3 "$scripts/prepare_report.py" "$kb_id" "$work"
+python3 "$scripts/prepare_report.py" "$kb_id"
 ```
+
+新任务省略工作目录，脚本会创建独立临时目录。将输出首行「工作目录」后的绝对路径赋给 `work`，每次新开 Shell 都显式设置本任务的 `work`，不要按时间查找其他任务的目录。仅本任务续跑时在 `"$kb_id"` 后追加 `"$work"`。BRPC、已有草稿等跳过取证的任务先执行 `work=$(mktemp -d) || exit 1`，所有中间产物均放在本任务目录。
 
 - 按用户范围传 `--log-id`、`--operation GET|SET`、`--start-time`、`--end-time`。可选接口失败见 `collection-status.json`；同目录重试只补缺失响应，保留已编辑的 `draft.json`。新调查另建目录。
 - `basic_info.trace_scope` 记录用户要求的范围：单次上传填 `{"source_log_ids":["本次上传的日志ID"]}`，全库填 `{}`。仅用户限定时加 `operation`、`start_time`、`end_time`（左闭右开）。故障高峰时段另作证据。
@@ -74,7 +75,7 @@ python3 "$scripts/generate_report.py" "$work/draft.json" "$work/labelled.json" -
   --api-base "${WITTY_API_BASE:-http://127.0.0.1:9772}"
 ```
 
-已有完整草稿时省略 `--auto-observations`。仅在脚本明确提示类型缺失时，才可在 trace-plan.json 对应故障补写 classification_fallback，不改动其他字段。
+标签输出和同名 `.matching/` 已存在时拒绝覆盖。需要重新分类时在本任务目录指定新文件名，后续校验、渲染使用新路径。已有完整草稿时省略 `--auto-observations`。仅在脚本明确提示类型缺失时，才可在 trace-plan.json 对应故障补写 classification_fallback，不改动其他字段。
 
 分类命令在标准错误输出一行“分类耗时”，列出实际执行的阶段；多故障的同一阶段累计计时。排查慢分类直接使用本次输出。
 
@@ -102,8 +103,8 @@ python3 "$scripts/render_report.py" "$work/labelled.json" --explanation "$work/e
   python3 "$scripts/render_report.py" "$work/labelled.json" --explanation "$work/explanation.json" --check-sections
 ```
 
-完整草稿已补写正文时，两条命令省略 `--explanation`。正式渲染再次使用与导入相同的契约，检查顶层字段、枚举、嵌套证据、根因/传播/知识匹配、`share_bar` 合计与 GET/SET 混桶。成功回显 ≤15 行摘要。退出码 2 按提示修 JSON 后重跑，3 检查模板，4 检查 Jinja2，5 检查写权限；不手写 HTML。
+完整草稿已补写正文时，两条命令省略 `--explanation`。正式渲染再次使用与导入相同的契约，检查顶层字段、枚举、嵌套证据、根因/传播/知识匹配、`share_bar` 合计与 GET/SET 混桶。成功回显 ≤15 行摘要。退出码 2 按提示修 JSON 后重跑，3 检查模板，4 检查 Jinja2，5 检查写权限和输出路径冲突；不手写 HTML。
 
-正式报告省略输出路径，默认写入 `$WITTY_REPORT_DIR/<kb_id>/report_<kb_id>_<时间戳>.html`，容器默认根目录为持久卷上的 `/var/witty-ub/reports`；本地调试可用 `--kb-id`。同目录的同名 JSON 供前端读取，`labelled.matching/` 中的 `report{,.structured,.raw,.mined}.json` 等观测旁车复制至报告的同名 `.matching/`。成功后清理同库未确认的旧 HTML、JSON 与观测旁车；已确认、已绑定确认案例或无法取得确认状态时保留。
+正式报告省略输出路径，默认写入 `$WITTY_REPORT_DIR/<kb_id>/report_<kb_id>_<时间戳>.html`，容器默认根目录为持久卷上的 `/var/witty-ub/reports`；本地调试可用 `--kb-id`。同目录的同名 JSON 供前端读取，`labelled.matching/` 中的 `report{,.structured,.raw,.mined}.json` 等观测旁车复制至报告的同名 `.matching/`。同库同秒发布时自动追加序号，按渲染器返回的实际路径交付。生成报告不会删除历史报告或旁车。显式指定的输出路径或同名旁车已存在时拒绝覆盖。
 
 已有报告用于匹配，按[观测导出](references/EVIDENCE_EXPORT.md)生成基线及旁车，不重生成报告、不改 GT。直接重渲染只更新展示。用户要求沉淀案例时，先生成完整报告并取得用户确认，再逐故障预览、确认案例；处置和复测后才填写 `verification_json`。[案例沉淀](references/REPORT_DETAILS.md#案例沉淀报告确认后三步链路)

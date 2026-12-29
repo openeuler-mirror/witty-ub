@@ -166,8 +166,7 @@ RAG 就绪后立即启动应用；超时则记录警告并继续启动，结构�
 
 - 导入结果写 `/var/witty-ub/builtin-reports/import-state.json`，日志在
   `/var/log/witty-ub/builtin_report_import.log`。
-- 重新导入前会核对数据库中的报告记录；记录缺失时重新导入，因此清空数据库后重启容器
-  可恢复内置报告。
+- 部署脚本等待导入结果。失败时终端、容器日志和案例库页面会提示原因，健康检查失败。修复后重启容器重试，详见[内置定界报告](08-container.md#内置定界报告)。
 - `WITTY_BUILTIN_REPORTS=0` 可关闭自动导入。
 
 现象检索使用专用知识库，其 ID 保存在 `/etc/witty-ub/rag-phenomenon-kb`。重新部署时会校验
