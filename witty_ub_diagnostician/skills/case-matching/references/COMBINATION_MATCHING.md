@@ -6,16 +6,17 @@
 ## 普通使用
 
 ```bash
+: "${work:?请先设置本任务的独立工作目录}"
 python3 scripts/match_baseline.py --report /path/report.json \
-  --log-dir /path/raw_logs --out /tmp/evidence.json
-# 自动同时写出 /tmp/evidence.structured.json 和 /tmp/evidence.raw.json。
+  --log-dir /path/raw_logs --out "$work/evidence.json"
+# 自动同时写出 "$work/evidence.structured.json" 和 "$work/evidence.raw.json"。
 
-python3 scripts/match_baseline.py --query /tmp/evidence.json \
-  --cases /path/cases.json --out /tmp/matches.json
+python3 scripts/match_baseline.py --query "$work/evidence.json" \
+  --cases /path/cases.json --out "$work/matches.json"
 
 # 原检索脚本的本地路由执行同一默认策略：
-python3 scripts/match_cases.py /tmp/evidence.json \
-  --local-cases /path/cases.json --json /tmp/matches.json
+python3 scripts/match_cases.py "$work/evidence.json" \
+  --local-cases /path/cases.json --json "$work/matches.json"
 ```
 
 查询旁车自动按`<query stem>.structured.json`读取；已有观测位于其他路径时，`--structured-query`仅指定输入文件，

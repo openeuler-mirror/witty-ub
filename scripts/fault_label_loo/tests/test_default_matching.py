@@ -396,8 +396,6 @@ class DefaultPolicyTests(unittest.TestCase):
                 patch.object(match_cases, "initial_import", return_value=False), \
                 patch.object(match_cases, "_search_all", return_value=response) as search, \
                 patch.dict(os.environ, {"WITTY_API_BASE": "http://case-service"}), \
-                patch.object(render_report, "cleanup_old_reports",
-                             return_value=render_report.CleanupOutcome([], {}, None)), \
                 contextlib.redirect_stdout(io.StringIO()):
             root = Path(tmp)
             (root / "draft.json").write_text(json.dumps(data))
@@ -627,7 +625,7 @@ class DefaultPolicyTests(unittest.TestCase):
         def assets(kind,*args):return model if kind=='numeric_classifier' else bank
         with tempfile.TemporaryDirectory() as tmp,patch.object(engine,'observe',return_value=(q,s,r,c)),patch.object(engine,'asset',side_effect=assets):
             root=Path(tmp);(root/'draft.json').write_text(json.dumps(data))
-            with contextlib.redirect_stdout(io.StringIO()),patch.object(render_report,'cleanup_old_reports',return_value=render_report.CleanupOutcome([],{},None)):
+            with contextlib.redirect_stdout(io.StringIO()):
                 code=generate_report.main([str(root/'draft.json'),str(root/'report.html')])
             self.assertEqual(code,0)
             result=json.loads((root/'report.json').read_text());html=(root/'report.html').read_text()

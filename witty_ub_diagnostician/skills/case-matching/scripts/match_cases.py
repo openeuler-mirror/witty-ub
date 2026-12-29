@@ -59,9 +59,9 @@
       不得作为结论依据。
 
 用法:
-  python3 match_cases.py /tmp/case_match/features.json
-  python3 match_cases.py /tmp/case_match/features.json --source legacy
-  python3 match_cases.py /tmp/case_match/features.json --top 5 --json /tmp/case_match/result.json
+  python3 match_cases.py "${work:?}/features.json"
+  python3 match_cases.py "${work:?}/features.json" --source legacy
+  python3 match_cases.py "${work:?}/features.json" --top 5 --json "${work:?}/result.json"
   python3 match_cases.py --hit <case_id>          # 命中回写（步骤 5），不读特征文件
 
 仅依赖 Python 标准库。默认绕过 HTTP 代理（等价于 curl --noproxy）。

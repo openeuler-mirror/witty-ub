@@ -38,7 +38,8 @@
 ```
 
 ```bash
-python3 scripts/latency_features.py /tmp/stage_snapshots.json /tmp/stage_features.json
+: "${work:?请先设置本任务的独立工作目录}"
+python3 scripts/latency_features.py "$work/stage_snapshots.json" "$work/stage_features.json"
 python3 scripts/render_report.py --spec latency
 ```
 

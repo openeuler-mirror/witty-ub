@@ -1,5 +1,7 @@
 """CLI regression tests for validation-only and rendering separation."""
 import io
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import json
 import tempfile
 import unittest
@@ -67,7 +69,8 @@ class RenderReportCliTest(unittest.TestCase):
                     self.assertIn(f"workflow.{field}", stderr.getvalue())
                 self.assertFalse(output.exists())
                 self.assertFalse(output.with_suffix(".json").exists())
-            for workflow in (None, {"session_id": " ", "total_steps": None, "api_calls": [], "duration": "null"}):
+            for index, workflow in enumerate((None, {"session_id": " ", "total_steps": None, "api_calls": [], "duration": "null"})):
+                output = Path(temp, f"preview-{index}.html")
                 data["workflow"] = workflow
                 source.write_text(json.dumps(data), encoding="utf-8")
                 with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
@@ -755,85 +758,88 @@ class TimeHotspotChartTest(unittest.TestCase):
                 self.assertIsNone(chart["axis"])
 
 
-class CleanupTest(unittest.TestCase):
-    """旧报告清理：已确认与已绑案的报告必须留存。"""
+def _render_concurrently(root, index):
+    work = root / f"task-{index}"
+    work.mkdir()
+    marker = f"task-{index}-marker"
+    data = report_data()
+    data["report"]["title"] = marker
+    source = work / "labelled.json"
+    source.write_text(json.dumps(data))
+    matching = source.with_suffix(".matching")
+    matching.mkdir()
+    (matching / "report.json").write_text(json.dumps(marker))
+    with patch.dict("os.environ", {"WITTY_REPORT_DIR": str(root), "WITTY_API_BASE": ""}), \
+            patch.object(render_report.time, "strftime", return_value="20261001_090000"), \
+            redirect_stdout(io.StringIO()):
+        return render_report.main([str(source)])
 
-    OLD = "report_kb1_20261001_090000"
 
-    def _workspace(self, root: Path):
-        reports = root / "reports"
-        kb = reports / "kb1"
-        kb.mkdir(parents=True)
-        (kb / f"{self.OLD}.html").write_text("<html>old</html>", encoding="utf-8")
-        (kb / f"{self.OLD}.json").write_text("{}", encoding="utf-8")
-        data = report_data()
-        data["basic_info"]["kb_id"] = "kb1"
-        source = root / "input.json"
-        source.write_text(json.dumps(data), encoding="utf-8")
-        return reports, kb, source
+class PublishTest(unittest.TestCase):
+    def test_concurrent_same_second_preserves_all_reports_and_companions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kb = root / "validation-kb"
+            kb.mkdir()
+            old = kb / "report_validation-kb_20260901_090000.html"
+            old.write_text("old")
+            old.with_suffix(".json").write_text("{}")
+            base = "report_validation-kb_20261001_090000"
+            (kb / (base + ".json")).write_text("orphan")
+            (kb / (base + "_1.matching")).mkdir()
+            count = 8
+            with ProcessPoolExecutor(max_workers=4, mp_context=multiprocessing.get_context("spawn")) as pool:
+                results = list(pool.map(_render_concurrently, [root] * count, range(count)))
+            self.assertEqual(results, [0] * count)
+            self.assertEqual(old.read_text(), "old")
+            self.assertEqual(old.with_suffix(".json").read_text(), "{}")
+            self.assertEqual((kb / (base + ".json")).read_text(), "orphan")
+            self.assertEqual(list((kb / (base + "_1.matching")).iterdir()), [])
+            markers = []
+            for output in kb.glob(base + "*.html"):
+                marker = json.loads(output.with_suffix(".json").read_text())["report"]["title"]
+                self.assertIn(marker, output.read_text())
+                self.assertEqual(json.loads((output.with_suffix(".matching") / "report.json").read_text()), marker)
+                markers.append(marker)
+            self.assertCountEqual(markers, [f"task-{i}-marker" for i in range(count)])
+            self.assertFalse(list(kb.glob(".publish-*")))
 
-    def _render(self, reports: Path, source: Path, states) -> tuple[int, str, str]:
-        stdout = io.StringIO()
-        with patch.dict("os.environ", {"WITTY_REPORT_DIR": str(reports)}), \
-                patch.object(render_report, "report_states", states), \
-                redirect_stdout(stdout), \
-                patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            code = render_report.main([str(source)])
-        return code, stdout.getvalue(), stderr.getvalue()
+    def test_explicit_output_refuses_overwrite_even_without_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            source = Path(tmp, "draft.json")
+            source.write_text(json.dumps(report_data()))
+            output = Path(tmp, "report.html")
+            output.write_text("old")
+            self.assertEqual(render_report.main([str(source), str(output), "--no-sidecar"]), 5)
+            self.assertEqual(output.read_text(), "old")
 
-    def test_unconfirmed_old_report_is_removed(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-            states = {self.OLD: {"review_status": "unconfirmed", "case_count": 0}}
+    def test_html_commit_failure_rolls_back_both_companions(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            source = Path(tmp, "draft.json")
+            source.write_text(json.dumps(report_data()))
+            source.with_suffix(".matching").mkdir()
+            output = Path(tmp, "report.html")
+            rename = Path.rename
 
-            code, stdout, _ = self._render(reports, source, lambda slug: states)
+            def fail_on_html(path, target):
+                if target == output:
+                    self.assertTrue(target.with_suffix(".json").is_file())
+                    self.assertTrue(target.with_suffix(".matching").is_dir())
+                    raise OSError("commit failed")
+                return rename(path, target)
 
-            self.assertEqual(code, 0)
-            self.assertIn("清理旧报告 1 份", stdout)
-            self.assertFalse((kb / f"{self.OLD}.html").exists())
-            self.assertFalse((kb / f"{self.OLD}.json").exists())
-            self.assertEqual(len(list(kb.glob("*.html"))), 1)
+            with patch.object(Path, "rename", fail_on_html):
+                self.assertEqual(render_report.main([str(source), str(output)]), 5)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["draft.json", "draft.matching"])
 
-    def test_confirmed_old_report_is_kept(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-            states = {self.OLD: {"review_status": "confirmed", "case_count": 0}}
-
-            code, stdout, _ = self._render(reports, source, lambda slug: states)
-
-            self.assertEqual(code, 0)
-            self.assertIn("保留旧报告 1 份", stdout)
-            self.assertIn("已确认", stdout)
-            self.assertTrue((kb / f"{self.OLD}.html").exists())
-            self.assertTrue((kb / f"{self.OLD}.json").exists())
-            self.assertEqual(len(list(kb.glob("*.html"))), 2)
-
-    def test_old_report_with_bound_case_is_kept(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-            states = {self.OLD: {"review_status": "unconfirmed", "case_count": 1}}
-
-            code, stdout, _ = self._render(reports, source, lambda slug: states)
-
-            self.assertEqual(code, 0)
-            self.assertIn("已绑定确认案例", stdout)
-            self.assertTrue((kb / f"{self.OLD}.html").exists())
-            self.assertTrue((kb / f"{self.OLD}.json").exists())
-
-    def test_cleanup_is_skipped_when_state_is_unavailable(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-
-            def unavailable(_slug):
-                raise render_report.CleanupStateUnavailable("WITTY_API_BASE 未设置")
-
-            code, stdout, stderr = self._render(reports, source, unavailable)
-
-            self.assertEqual(code, 0)
-            self.assertIn("保留旧报告 1 份", stdout)
-            self.assertIn("未清理旧报告", stderr)
-            self.assertTrue((kb / f"{self.OLD}.html").exists())
-            self.assertTrue((kb / f"{self.OLD}.json").exists())
+    def test_companion_copy_failure_does_not_publish_partial_files(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            source = Path(tmp, "draft.json")
+            source.write_text(json.dumps(report_data()))
+            source.with_suffix(".matching").mkdir()
+            with patch.object(render_report.shutil, "copytree", side_effect=OSError("copy failed")):
+                self.assertEqual(render_report.main([str(source), str(Path(tmp, "report.html"))]), 5)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["draft.json", "draft.matching"])
 
 
 if __name__ == "__main__":

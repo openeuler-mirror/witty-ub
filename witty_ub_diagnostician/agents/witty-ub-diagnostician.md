@@ -73,9 +73,10 @@
 KVCache 报告若还没有同范围证据，先用报告 Skill 的批量取证脚本。将用户明确给出的日志、操作和时间窗分别传给 `--log-id`、`--operation`、`--start-time`、`--end-time`。全库请求只传知识库 ID。BRPC 继续使用 BRPC summary。
 
 ```bash
-work=$(mktemp -d)
-python3 "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/diagnostic-report-generation/scripts/prepare_report.py" "$kb_id" "$work"
+python3 "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/diagnostic-report-generation/scripts/prepare_report.py" "$kb_id"
 ```
+
+新任务省略工作目录，脚本会创建独立临时目录。将输出首行「工作目录」后的绝对路径赋给 `work`，每次新开 Shell 都显式设置本任务的 `work`，不要按时间查找其他任务的目录。仅本任务续跑时在 `"$kb_id"` 后追加 `"$work"`。BRPC、已有草稿等跳过取证的任务先执行 `work=$(mktemp -d) || exit 1`，所有中间产物均放在本任务目录。
 
 取证结束后先用终端输出的证据摘要分诊，只按缺口下钻对应快照。使用 `sh "${OPENCODE_CONFIG_DIR:-witty_ub_diagnostician}/skills/experience-skill/search.sh" --query "<症状>" --top-k 3`，按结果的「文档」路径读取命中段落。KVCache 默认使用取证脚本生成的 trace-plan.json。按该文件的故障 ID、主次和分组取证，不手写或改动分组，不按正文示例数量裁剪分类证据。
 
@@ -155,8 +156,8 @@ Skill 的 SKILL.md 为准。
 诊断会话的上下文预算有限，工具输出会**全部**计入上下文，因此命令输出必须主动裁剪：
 
 - 大响应先落盘、再按需取字段，不要把原始 JSON 或日志整段打进输出：
-  `curl ... -o /tmp/raw/xxx.json`，再用 `python3 -c` 只打印需要的那几个字段。
-- 中间产物使用本次 `mktemp -d` 创建的目录，
+  `mkdir -p "${work:?}/raw" && curl ... -o "$work/raw/xxx.json"`，再用 `python3 -c` 只打印需要的那几个字段。
+- 中间产物使用本任务的独立目录 `$work`，未取证时先用 `work=$(mktemp -d) || exit 1` 创建，
   不要写进仓库目录或 Skill 目录。
 - **例外：诊断报告必须落 `$WITTY_REPORT_DIR`**（容器内默认 `/var/witty-ub/reports`，
   由 `witty-ub-reports` 卷持久化，供前端「诊断报告」列表查阅）。渲染器默认就写到这里，

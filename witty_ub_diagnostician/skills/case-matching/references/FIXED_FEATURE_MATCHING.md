@@ -12,8 +12,9 @@
 在本 skill 的 scripts 目录执行：
 
 ```bash
-python3 match_baseline.py --report /path/report.json --log-dir /path/logs --out /tmp/query.json
-python3 match_baseline.py --query /tmp/query.json --cases /path/cases.json --out /tmp/result.json
+: "${work:?请先设置本任务的独立工作目录}"
+python3 match_baseline.py --report /path/report.json --log-dir /path/logs --out "$work/query.json"
+python3 match_baseline.py --query "$work/query.json" --cases /path/cases.json --out "$work/result.json"
 ```
 
 导出基线、`.structured.json` 和 `.raw.json`。匹配自动读取已有旁车。
@@ -54,14 +55,16 @@ K4 在旧评分加 BM25/角色/范围各 0.05 的基础上，对 16 个观测家
 默认报告仍用全部特征 K4：
 
 ```bash
-python3 ../diagnostic-report-generation/scripts/generate_report.py /path/draft.json /tmp/report.html \
+: "${work:?请先设置本任务的独立工作目录}"
+python3 ../diagnostic-report-generation/scripts/generate_report.py /path/draft.json "$work/report.html" \
   --cases /home/witty-ub-logs/loo_1117_v5/agent/cases_all.json --log-dir /path/logs
 ```
 
 用户明确指定分类器时传入模型：
 
 ```bash
-python3 ../diagnostic-report-generation/scripts/generate_report.py /path/draft.json /tmp/model-report.html \
+: "${work:?请先设置本任务的独立工作目录}"
+python3 ../diagnostic-report-generation/scripts/generate_report.py /path/draft.json "$work/model-report.html" \
   --cases /home/witty-ub-logs/loo_1117_v5/agent/cases_train.json --log-dir /path/logs \
   --classifier-model /home/witty-ub-logs/loo_1117_v5/classifier/models/all_observations.json
 ```
