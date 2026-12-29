@@ -1,5 +1,6 @@
 """Regression tests for scope, resumable evidence and preservation of edited drafts."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +11,21 @@ from fault_observations import assemble_observations
 
 
 class PrepareReportTests(unittest.TestCase):
+    def test_new_tasks_with_same_scope_get_private_workspaces(self):
+        def collect(evidence, args):
+            (evidence.directory / "draft.json").write_text(args.kb_id)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tempfile, "tempdir", tmp), \
+                patch.object(prepare_report, "collect", collect), ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(prepare_report.main, [["same-kb"]] * 8))
+            self.assertEqual(results, [0] * 8)
+            directories = list(Path(tmp).glob("witty-report-*"))
+            self.assertEqual(len(directories), 8)
+            for directory in directories:
+                self.assertEqual(directory.stat().st_mode & 0o077, 0)
+                self.assertEqual((directory / "draft.json").read_text(), "same-kb")
+                self.assertEqual(json.loads((directory / "scope.json").read_text())["kb_id"], "same-kb")
+
     def test_request_scope_is_checked_before_http(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(prepare_report, "_http_json") as http:
             for args in (["库名称", folder],

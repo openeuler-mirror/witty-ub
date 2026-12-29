@@ -1554,6 +1554,7 @@ body.agent-panel-resizing-corner {
 }
 
 .asset-sidebar .nav-title-row {
+  gap: 6px;
   padding-right: 34px;
 }
 
@@ -1566,7 +1567,33 @@ body.agent-panel-resizing-corner {
 .nav-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+
+.nav-actions .ghost-btn,
+.nav-actions .save-btn {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.nav-actions .asset-batch-btn {
+  padding: 0 7px;
+  background: #fff1f2;
+  color: var(--danger);
+}
+
+.nav-actions .asset-batch-btn:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.nav-actions .asset-delete-btn {
+  background: var(--danger);
+}
+
+.nav-actions .asset-delete-btn:hover:not(:disabled) {
+  background: #991b1b;
 }
 
 .icon-btn {
@@ -3057,7 +3084,6 @@ body.agent-panel-resizing-corner {
   display: flex;
   width: 100%;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 9px 10px 9px 12px;
   cursor: pointer;
@@ -3068,6 +3094,15 @@ body.agent-panel-resizing-corner {
   transition:
     background 0.2s,
     transform 0.2s;
+}
+
+.nav-asset-item input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: inherit;
 }
 
 .nav-asset-item:hover {
@@ -6543,7 +6578,13 @@ body.agent-panel-resizing-corner {
     color 0.2s;
 }
 
-.delete-detail-btn:hover {
+.delete-detail-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  transform: none;
+}
+
+.delete-detail-btn:hover:not(:disabled) {
   background: var(--danger);
   color: white;
 }

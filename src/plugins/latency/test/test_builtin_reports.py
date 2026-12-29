@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from latency.services import builtin_reports as module
+from latency.access.builtin_reports_cli import sync_exit_code
 from latency.services.builtin_reports import (
     STATUS_BUSY,
     STATUS_COMPLETED,
@@ -45,6 +46,7 @@ def env(tmp_path, monkeypatch):
         assert options.build_cases is True
         assert options.max_zip_entries == module.MAX_BUILTIN_ZIP_ENTRIES
         return SimpleNamespace(
+            status=STATUS_COMPLETED,
             items=[_item("one.json", NEW_ID), _item("two.json", None, "duplicate")],
             summary={"imported": 1, "duplicate": 1, "failed": 0},
         )
@@ -86,14 +88,21 @@ async def test_unchanged_archive_is_skipped_without_import(env):
     assert state["report_ids"] == [NEW_ID]
 
 
-async def test_replaced_archive_reimports_and_supersedes_missing_report(env, monkeypatch):
+@pytest.mark.parametrize("container", [False, True])
+async def test_replaced_archive_reimports_and_supersedes_missing_report(env, monkeypatch, container):
+    monkeypatch.setenv("WITTY_SYNC_PACKAGED_DATA", "1" if container else "0")
     await sync_builtin_reports(env.archive, env.state_path, "importer")
 
     archived: list[str] = []
     deleted: list[str] = []
+    purged = []
+
+    async def fake_purge(report_id):
+        purged.append(report_id)
+        return {"deleted_cases": ["case-1"], "retained_cases": [], "disabled_cards": 0}
 
     async def fake_cases(report_id):
-        return [SimpleNamespace(id="case-1", status="confirmed")]
+        return [SimpleNamespace(id="case-1", status="confirmed", created_by="importer", confirmation_source="import")]
 
     async def fake_archive(case_id, request):
         archived.append((case_id, request.archive_reason))
@@ -104,6 +113,7 @@ async def test_replaced_archive_reimports_and_supersedes_missing_report(env, mon
         return {"disabled": 2}
 
     monkeypatch.setattr(module, "_cases_bound_to", fake_cases)
+    monkeypatch.setattr(module, "_delete_builtin_cases", fake_purge)
     monkeypatch.setattr(module.DiagCaseLibraryService, "archive_case", fake_archive)
     monkeypatch.setattr(
         module.PhenomenonIndexService, "handle_report_deleted", fake_deleted
@@ -117,25 +127,97 @@ async def test_replaced_archive_reimports_and_supersedes_missing_report(env, mon
 
     env.archive.write_bytes(b"archive-v2")
     upgraded = await sync_builtin_reports(env.archive, env.state_path, "importer")
-    assert upgraded["status"] == "skipped"
-    assert upgraded["reason"] == "existing_installation"
-    assert read_state(env.state_path)["report_ids"] == [OLD_ID]
-    assert len(env.calls) == 1
-    assert archived == deleted == []
-
-    result = await sync_builtin_reports(env.archive, env.state_path, "importer", force=True)
+    if container:
+        result = upgraded
+        assert sync_exit_code(result) == 0
+        again = await sync_builtin_reports(env.archive, env.state_path, "importer")
+        assert again["reason"] == "already_imported" and sync_exit_code(again) == 0
+    else:
+        assert upgraded["status"] == "skipped"
+        assert upgraded["reason"] == "existing_installation"
+        assert read_state(env.state_path)["report_ids"] == [OLD_ID]
+        assert len(env.calls) == 1
+        assert archived == deleted == []
+        result = await sync_builtin_reports(env.archive, env.state_path, "importer", force=True)
 
     assert result["status"] == STATUS_COMPLETED
     assert len(env.calls) == 2
     assert [entry["report_id"] for entry in result["superseded"]] == [OLD_ID]
-    assert result["superseded"][0]["archived_cases"] == ["case-1"]
+    if container:
+        assert result["superseded"][0]["deleted_cases"] == ["case-1"]
+        assert purged == [OLD_ID] and not archived
+    else:
+        assert result["superseded"][0]["archived_cases"] == ["case-1"]
+        assert archived[0][0] == "case-1" and not purged
     assert result["superseded"][0]["disabled_cards"] == 2
-    assert archived[0][0] == "case-1"
     assert deleted == [OLD_ID]
     assert not (env.tmp_path / f"{OLD_ID}.html").exists()
     assert not (env.tmp_path / f"{OLD_ID}.source.json").exists()
     assert (env.tmp_path / f"{NEW_ID}.html").exists()
     assert read_state(env.state_path)["report_ids"] == [NEW_ID]
+
+
+async def test_container_partial_upgrade_retains_previous_reports_and_retries(env, monkeypatch):
+    monkeypatch.setenv("WITTY_SYNC_PACKAGED_DATA", "1")
+    module._write_state(env.state_path, {
+        "version": module.STATE_VERSION, "archive_sha256": "old",
+        "status": STATUS_COMPLETED, "report_ids": [OLD_ID],
+    })
+    removed = []
+
+    async def supersede(rid, operator):
+        removed.append(rid)
+        return {"report_id": rid}
+
+    async def incomplete(source, options):
+        return SimpleNamespace(status="partial", items=[_item("one.json", NEW_ID)],
+                               summary={"cases": {"skipped": 1}})
+
+    monkeypatch.setattr(module, "supersede_report", supersede)
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "import_reports", incomplete)
+        failed = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert sync_exit_code(failed) == 10 and not removed
+    assert read_state(env.state_path)["pending_supersede"] == [OLD_ID]
+    retried = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert sync_exit_code(retried) == 0 and removed == [OLD_ID]
+    assert read_state(env.state_path)["pending_supersede"] == []
+
+
+async def test_container_retries_failed_deletion_after_successful_import(env, monkeypatch):
+    monkeypatch.setenv("WITTY_SYNC_PACKAGED_DATA", "1")
+    module._write_state(env.state_path, {
+        "version": module.STATE_VERSION, "archive_sha256": "old",
+        "status": STATUS_COMPLETED, "report_ids": [OLD_ID, NEW_ID],
+    })
+    attempts = []
+
+    async def purge(report_id):
+        attempts.append(report_id)
+        if len(attempts) == 1:
+            raise RuntimeError("delete failed")
+        return {"deleted_cases": ["case-1"], "retained_cases": ["user"], "disabled_cards": 0}
+
+    monkeypatch.setattr(module, "_delete_builtin_cases", purge)
+    path = env.tmp_path / f"{OLD_ID}.json"
+    path.write_text("keep")
+    first = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert sync_exit_code(first) == 10 and path.exists()
+    assert read_state(env.state_path)["pending_supersede"] == [OLD_ID]
+    second = await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert sync_exit_code(second) == 0 and attempts == [OLD_ID, OLD_ID]
+    assert second["superseded"][0]["retained_cases"] == ["user"]
+    assert path.read_text() == "keep"
+
+
+async def test_container_repairs_missing_report_even_with_finalized_batch(env, monkeypatch):
+    monkeypatch.setenv("WITTY_SYNC_PACKAGED_DATA", "1")
+    await sync_builtin_reports(env.archive, env.state_path, "importer")
+    async def missing(ids):
+        return ids
+    monkeypatch.setattr(module, "_missing_report_rows", missing)
+    await sync_builtin_reports(env.archive, env.state_path, "importer")
+    assert len(env.calls) == 2
 
 
 async def test_per_file_failure_is_recorded_and_not_retried(env, monkeypatch):
@@ -193,6 +275,8 @@ async def test_busy_when_another_instance_holds_the_lock(env, monkeypatch):
     monkeypatch.setattr(module.PGManager, "connection", staticmethod(lambda: FakeContext()))
     result = await sync_builtin_reports_locked(env.archive, env.state_path, "importer")
     assert result["status"] == STATUS_BUSY
+    assert sync_exit_code(result) == 11
+    assert sync_exit_code({"status": "skipped", "reason": "archive_missing"}) == 12
     assert env.calls == []
 
 

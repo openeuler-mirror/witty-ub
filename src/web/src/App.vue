@@ -3280,6 +3280,12 @@ const toFaultAggregatedEventRows = (
   }))
 
 const assets = ref<LogKnowledge[]>([])
+const isBatchDeleteMode = ref(false)
+const checkedAssetIds = ref(new Set<string>())
+const checkedAssets = computed(() =>
+  assets.value.filter((asset) => checkedAssetIds.value.has(asset.id)),
+)
+const isDeletingAssets = ref(false)
 const selectedAsset = ref<LogKnowledge | null>(null)
 const selectedAssetDisplayName = computed(() =>
   (selectedAsset.value?.name ?? '').replace(/([^\r\n]{100})(?=[^\r\n])/gu, '$1\n'),
@@ -11255,10 +11261,6 @@ const retryInitialDataLoad = () => {
   void loadAssets()
 }
 
-const handleAssetClick = (assetId: string) => {
-  void loadAssetDetail(assetId)
-}
-
 const loadAssetDetail = async (assetId: string) => {
   // Save current asset state before switching
   if (selectedAssetId.value) {
@@ -11454,31 +11456,57 @@ const saveDialog = async () => {
   }
 }
 
-const deleteAsset = async (asset: LogKnowledge) => {
-  const shouldDelete = window.confirm(
-    `确认删除资产库「${asset.name}」？该资产库下的所有日志解析任务及解析、诊断数据将被永久删除。`,
-  )
-  if (!shouldDelete) return
+const cancelBatchDelete = () => {
+  checkedAssetIds.value.clear()
+  isBatchDeleteMode.value = false
+}
 
+const deleteAssets = async (targets: LogKnowledge[]) => {
+  const first = targets[0]
+  if (isDeletingAssets.value || !first) return
+  const subject = targets.length === 1 ? `资产库「${first.name}」` : `选中的 ${targets.length} 个资产库`
+  const confirmed = window.confirm(
+    `确认删除${subject}？其中的所有日志解析任务及解析、诊断数据将被永久删除。`,
+  )
+  if (!confirmed) return
+
+  isDeletingAssets.value = true
   errorMessage.value = ''
+  const failures: string[] = []
 
   try {
-    const result = await request<{ kb_id: string | null }>(`/log_kb/${asset.id}`, {
-      method: 'DELETE',
-    })
+    for (const asset of targets) {
+      try {
+        const result = await request<{ kb_id: string | null }>(`/log_kb/${asset.id}`, {
+          method: 'DELETE',
+        })
+        if (!result.kb_id) throw new Error('删除资产库失败')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '删除资产库失败'
+        failures.push(`「${asset.name}」：${message}`)
+        continue
+      }
 
-    if (!result.kb_id) {
-      throw new Error('删除资产库失败')
+      if (selectedAssetId.value === asset.id) {
+        selectedAssetId.value = null
+        selectedAsset.value = null
+        isDetailLoading.value = false
+        if (activePage.value === 'abnormal') activePage.value = 'asset'
+        resetAssetReportEntry()
+        resetAssetScopedMonitorData()
+      }
+      delete assetStates.value[asset.id]
+      checkedAssetIds.value.delete(asset.id)
+      assets.value = assets.value.filter((item) => item.id !== asset.id)
     }
 
-    if (selectedAssetId.value === asset.id) {
-      selectedAssetId.value = null
-      selectedAsset.value = null
+    if (failures.length) {
+      errorMessage.value = `${failures.length} 个资产库删除失败：${failures.join('，')}`
+    } else {
+      cancelBatchDelete()
     }
-
-    assets.value = assets.value.filter((item) => item.id !== asset.id)
-  } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '删除资产库失败'
+  } finally {
+    isDeletingAssets.value = false
   }
 }
 
@@ -15823,7 +15851,25 @@ onBeforeUnmount(() => {
       <section class="nav-section">
         <div class="nav-title-row">
           <span class="nav-title">资产管理</span>
-          <span class="nav-actions">
+          <span v-if="isBatchDeleteMode" class="nav-actions">
+            <button
+              class="save-btn asset-delete-btn"
+              type="button"
+              :disabled="!checkedAssets.length || isDeletingAssets || isListLoading"
+              @click="deleteAssets(checkedAssets)"
+            >
+              {{ isDeletingAssets ? '删除中…' : '删除' }}
+            </button>
+            <button
+              class="ghost-btn"
+              type="button"
+              :disabled="isDeletingAssets"
+              @click="cancelBatchDelete"
+            >
+              取消
+            </button>
+          </span>
+          <span v-else class="nav-actions">
             <button
               class="icon-btn primary add-btn"
               type="button"
@@ -15839,6 +15885,14 @@ onBeforeUnmount(() => {
               aria-label="查询资产库"
               @click="openQueryDialog"
             ></button>
+            <button
+              class="ghost-btn asset-batch-btn"
+              type="button"
+              :disabled="isListLoading || !assets.length || isDeletingAssets"
+              @click="isBatchDeleteMode = true"
+            >
+              批量删除
+            </button>
           </span>
         </div>
 
@@ -15849,22 +15903,30 @@ onBeforeUnmount(() => {
         <div v-else-if="assets.length === 0" class="state-text">暂无资产库</div>
 
         <div v-else class="nav-list">
-          <div
+          <component
+            :is="isBatchDeleteMode ? 'label' : 'button'"
             v-for="asset in assets"
             :key="asset.id"
             class="nav-asset-item"
-            :class="{ selected: selectedAssetId === asset.id }"
-            role="button"
-            tabindex="0"
-            @click="handleAssetClick(asset.id)"
-            @keydown.enter="handleAssetClick(asset.id)"
-            @keydown.space.prevent="handleAssetClick(asset.id)"
+            :class="{
+              selected: isBatchDeleteMode ? checkedAssetIds.has(asset.id) : selectedAssetId === asset.id,
+            }"
+            :type="isBatchDeleteMode ? undefined : 'button'"
+            @click="!isBatchDeleteMode && loadAssetDetail(asset.id)"
           >
+            <input
+              v-if="isBatchDeleteMode"
+              v-model="checkedAssetIds"
+              type="checkbox"
+              :value="asset.id"
+              :aria-label="`选择资产库 ${asset.name}`"
+              :disabled="isDeletingAssets"
+            />
             <span class="asset-item-main">
               <strong>{{ asset.name }}</strong>
               <small>{{ asset.description }}</small>
             </span>
-          </div>
+          </component>
         </div>
       </section>
 
@@ -20144,7 +20206,8 @@ onBeforeUnmount(() => {
                 type="button"
                 aria-label="删除"
                 title="删除"
-                @click="deleteAsset(selectedAsset)"
+                :disabled="isBatchDeleteMode || isDeletingAssets"
+                @click="deleteAssets([selectedAsset])"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M4.5 7h15" />

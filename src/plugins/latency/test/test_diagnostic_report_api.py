@@ -37,6 +37,7 @@ from latency.schemas.diagnostic_report import (
 from latency.services.diagnostic_report import (
     DiagnosticReportService,
     _fault_count,
+    _fault_summaries,
     kb_slug,
     report_root,
 )
@@ -138,6 +139,16 @@ class TestReportRootAndSlug:
 # ---------------------------------------------------------------------------
 # 服务层：列表
 # ---------------------------------------------------------------------------
+def test_fault_summary_confidence_uses_conclusion_and_supports_legacy_reports():
+    payload = {"faults": [
+        {"id": "F01", "conclusion": {"confidence": 0.75}},
+        {"id": "F02", "conclusion": {"confidence": 0}, "confidence": 0.9},
+        {"id": "F03", "confidence": 85},
+        {"id": "F04", "conclusion": {}},
+    ]}
+    assert [item.confidence for item in _fault_summaries(payload)] == [0.75, 0, 0.85, None]
+
+
 class TestListReportsService:
     async def test_missing_root_returns_empty(self, tmp_path, monkeypatch):
         monkeypatch.setenv("WITTY_REPORT_DIR", str(tmp_path / "not-created"))

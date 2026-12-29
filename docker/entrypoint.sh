@@ -32,9 +32,19 @@ export WITTY_CASE_MATCHING_DIR="${WITTY_CASE_MATCHING_DIR:-${WITTY_DIR}/classifi
 mkdir -p "${WITTY_CLASSIFIER_MODEL_DIR}"
 # 内置定界报告：镜像内的只读种子 → 独立卷中的生效副本，按压缩包哈希判断是否重载
 export WITTY_BUILTIN_REPORTS="${WITTY_BUILTIN_REPORTS:-1}"
+# 后端、导入进程和训练子进程使用同一份镜像数据。禁用导入时保留原训练基线。
+export WITTY_SYNC_PACKAGED_DATA="${WITTY_BUILTIN_REPORTS}"
 export WITTY_BUILTIN_REPORT_ARCHIVE="${WITTY_BUILTIN_REPORT_ARCHIVE:-/usr/share/witty-ub/builtin-reports/reports.zip}"
 export WITTY_BUILTIN_REPORT_DIR="${WITTY_BUILTIN_REPORT_DIR:-${WITTY_DIR}/builtin-reports}"
 export WITTY_BUILTIN_REPORT_OPERATOR="${WITTY_BUILTIN_REPORT_OPERATOR:-builtin-reports}"
+REPORT_SYNC_STATUS="${WITTY_DIR}/.builtin-reports-status"
+if [ "$WITTY_ROLE" != frontend ]; then
+    if [ "$WITTY_BUILTIN_REPORTS" = 0 ]; then
+        echo disabled >"$REPORT_SYNC_STATUS"
+    else
+        echo importing >"$REPORT_SYNC_STATUS"
+    fi
+fi
 
 # ── OpenCode/LLM 出网 HTTPS 证书校验（WITTY_SSL_VERIFY=false 时关闭） ──
 # 内网自签证书/代理拦截会导致 OpenCode 调 LLM 报证书错误；无法导入 CA 时可设为 false。
@@ -233,14 +243,12 @@ start_backend() {
 }
 
 # ── 内置定界报告（all / backend 角色） ──────────────────────────────
-# 镜像内种子是只读的；独立卷中的 reports.zip 才是生效副本。每次启动比对哈希，
-# 新镜像换了压缩包就替换并重新导入；导入在后台执行，失败只记日志，不阻塞启动。
-sync_builtin_reports() {
-    [ "${WITTY_BUILTIN_REPORTS}" = "0" ] && return 0
+# 卷内 ZIP 可能已经更新，数据库仍停留在上版。每次都由导入器在锁内核对导入状态。
+import_builtin_reports() {
     local seed="${WITTY_BUILTIN_REPORT_ARCHIVE}"
-    if [ ! -f "$seed" ]; then
-        echo "[INFO] Built-in report archive not packaged: ${seed}"
-        return 0
+    if [ ! -s "$seed" ]; then
+        echo "[ERROR] 缺少内置报告压缩包或文件为空 $seed"
+        return 13
     fi
     local dir="${WITTY_BUILTIN_REPORT_DIR}"
     local active="${dir}/reports.zip"
@@ -248,19 +256,47 @@ sync_builtin_reports() {
     mkdir -p "$dir"
     local seed_sum active_sum=""
     seed_sum="$(sha256sum "$seed" | awk '{print $1}')"
-    [ -f "$active" ] && active_sum="$(sha256sum "$active" | awk '{print $1}')"
+    if [ -f "$active" ]; then active_sum="$(sha256sum "$active" | awk '{print $1}')"; fi
     if [ "$seed_sum" != "$active_sum" ]; then
+        local staged
+        staged=$(mktemp "${active}.XXXXXX")
+        cp -f "$seed" "$staged"
+        mv -f "$staged" "$active"
         echo "[OK] Built-in report archive updated (${seed_sum:0:12})"
-        cp -f "$seed" "${active}.tmp" && mv -f "${active}.tmp" "$active"
     fi
-    echo "Importing built-in reports in background (state: ${state})"
+    export PYTHONPATH="${WITTY_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+    "${WITTY_DIR}/latency/.venv/bin/python" -m latency.access.builtin_reports_cli \
+        --archive "$active" --state "$state" --operator "${WITTY_BUILTIN_REPORT_OPERATOR}"
+}
+
+finish_report_sync() {
+    local code="$1" reason result
+    case "$code" in
+        0)  result=ready ;;
+        10) reason="部分报告导入、建案或过期内置案例清理失败" ;;
+        11) reason="其他实例正在导入，未能确认本次更新" ;;
+        12) reason="导入被跳过，未能确认数据版本" ;;
+        13) reason="内置报告压缩包缺失或为空" ;;
+        *)  reason="导入程序异常退出（退出码 $code）" ;;
+    esac
+    if [ "$code" -ne 0 ]; then
+        result="failed 内置报告同步失败，$reason。案例库可能未更新，请检查 /var/log/witty-ub/builtin_report_import.log，修复后重启容器重试。"
+        echo "[ERROR] ${result#failed }" >&2
+    else
+        echo "[OK] 内置报告同步完成"
+    fi
+    printf '%s\n' "$result" >"${REPORT_SYNC_STATUS}.tmp"
+    mv -f "${REPORT_SYNC_STATUS}.tmp" "$REPORT_SYNC_STATUS"
+}
+
+sync_builtin_reports() {
+    [ "${WITTY_BUILTIN_REPORTS}" = "0" ] && return 0
+    echo "正在检查镜像内置报告和案例库版本..."
     (
-        export PYTHONPATH="${WITTY_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
-        exec "${WITTY_DIR}/latency/.venv/bin/python" \
-            -m latency.access.builtin_reports_cli \
-            --archive "$active" --state "$state" \
-            --operator "${WITTY_BUILTIN_REPORT_OPERATOR}"
-    ) >>/var/log/witty-ub/builtin_report_import.log 2>&1 &
+        set -eo pipefail
+        trap 'finish_report_sync "$?"' EXIT
+        import_builtin_reports >>/var/log/witty-ub/builtin_report_import.log 2>&1
+    ) &
 }
 
 wait_backend_ready() {
@@ -343,7 +379,7 @@ all)
     # after the backend is healthy.
     start_opencode
     restore_opencode_session_kb
-    echo "All services started successfully!"
+    echo "All services started. Check the built-in report sync result separately."
     echo "========================================"
     echo "  - Web UI:     http://localhost:8080"
     echo "  - API:        http://localhost:9772"
@@ -357,7 +393,7 @@ backend)
     sync_backend_data
     start_backend
     sync_builtin_reports
-    echo "Backend-only container started successfully!"
+    echo "Backend started. Check the built-in report sync result separately."
     echo "========================================"
     echo "  - API:        http://0.0.0.0:9772"
     echo "  - Health:     http://localhost:9772/health_check"

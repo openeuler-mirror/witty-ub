@@ -119,10 +119,11 @@ HTML 卡片展示故障域、故障组件、影响范围及置信度，故障类
 ## 观测导出和调用
 
 ```bash
+: "${work:?请先设置本任务的独立工作目录}"
 python3 scripts/match_baseline.py --report /path/report.json \
-  --log-dir /path/raw_logs --out /tmp/query.json
-python3 scripts/match_baseline.py --query /tmp/query.json \
-  --cases /path/cases.json --out /tmp/matches.json
+  --log-dir /path/raw_logs --out "$work/query.json"
+python3 scripts/match_baseline.py --query "$work/query.json" \
+  --cases /path/cases.json --out "$work/matches.json"
 ```
 
 导出 `.structured.json`、`.raw.json`、`.mined.json`，本地/HTTP 匹配自动读取旁车。

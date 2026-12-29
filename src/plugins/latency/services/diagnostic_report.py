@@ -229,7 +229,7 @@ def _fault_summaries(data: Optional[dict]) -> list[FaultSummaryModel]:
     for fault, raw_id in zip(faults, raw_ids, strict=False):
         status = str(fault.get("status") or "suspected").lower()
         synthetic = not raw_id or raw_id.startswith("auto:") or counts.get(raw_id, 0) > 1
-        confidence = fault.get("confidence")
+        confidence = phenomenon_extractor.fault_confidence(fault)
         value: Optional[float] = None
         if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
             number = float(confidence)

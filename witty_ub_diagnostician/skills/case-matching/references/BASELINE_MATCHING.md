@@ -9,14 +9,15 @@
 ## 输入和共用入口
 
 ```bash
+: "${work:?请先设置本任务的独立工作目录}"
 python3 scripts/match_baseline.py --report /path/report.json \
-  --log-dir /path/raw_logs --out /tmp/baseline.json
+  --log-dir /path/raw_logs --out "$work/baseline.json"
 # 单故障候选导出加 --fault-index 0。
-python3 scripts/match_baseline.py --query /tmp/baseline.json \
-  --cases /path/cases.json --out /tmp/matches.json
+python3 scripts/match_baseline.py --query "$work/baseline.json" \
+  --cases /path/cases.json --out "$work/matches.json"
 # 同一计算入口也可由原脚本路由：
-python3 scripts/match_cases.py /tmp/baseline.json \
-  --local-cases /path/cases.json --json /tmp/matches.json
+python3 scripts/match_cases.py "$work/baseline.json" \
+  --local-cases /path/cases.json --json "$work/matches.json"
 ```
 
 `legacy-evidence-v1`为封闭schema：`schema_version/status_codes/failure_mode_ids/

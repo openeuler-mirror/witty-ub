@@ -1,14 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2023-2025. All rights reserved.
-"""Deployment-shipped report archive: seed each installation once.
+"""Synchronize the deployment-shipped report archive.
 
-The image (or the source checkout) carries one immutable archive. An ordinary
-upgrade keeps the installed reports and case decisions. A new database or an
-explicitly forced sync can load a different archive.
+Containers follow the packaged archive. Other installations keep their original
+reports and case decisions unless the operator explicitly forces replacement.
 
-``report_id`` is content-addressed, so a corrected report arrives under a new
-id while its predecessor keeps working. Superseded ids recorded by the previous
-state file are therefore archived (cases) and removed (report files) explicitly
-instead of being left behind as a second version of the same document.
+Reports are content-addressed. Only retire IDs from the previous deployment
+after the new package has imported completely.
 """
 from __future__ import annotations
 
@@ -21,17 +18,23 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 
+from latency.ENUM.phenomenon import PhenomenonContentSource, VerificationLevel
 from latency.common.local_time import local_now
 from latency.database.engine import PGManager
-from latency.database.models import DiagCaseLibrary, DiagnosticReportIndex, ReportImportBatch
+from latency.database.managers.phenomenon_index import PhenomenonIndexPGManager
+from latency.database.models import (
+    DiagCaseLibrary, DiagCaseLibrarySignal, DiagnosticReportIndex, PhenomenonIndex,
+    ReportImportBatch, ReportImportItem,
+)
 from latency.schemas.diag_case_library import ArchiveDiagCaseRequest
 from latency.services.diag_case_library import DiagCaseLibraryService
 from latency.services.diagnostic_report import report_root
-from latency.services.fault_classifier import CLASSIFIER_TRAINING_LOCK_KEY
+from latency.services.fault_classifier import CLASSIFIER_TRAINING_LOCK_KEY, sync_packaged_data
 from latency.services.phenomenon_index import PhenomenonIndexService
 from latency.services.report_import import (
+    CASE_CONFIRMED,
     STATUS_DUPLICATE,
     STATUS_IMPORTED,
     ImportOptions,
@@ -170,26 +173,83 @@ def _remove_report_files(report_id: str) -> list[str]:
     return removed
 
 
-async def supersede_report(report_id: str, operator: str) -> dict[str, Any]:
-    """Archive the cases of an obsolete built-in report and drop its files."""
-    if not REPORT_ID_RE.match(report_id):
-        raise ValueError(f"refusing to supersede non-imported report id: {report_id}")
-    archived: list[str] = []
-    for case in await _cases_bound_to(report_id):
-        await DiagCaseLibraryService.archive_case(
-            case.id,
-            ArchiveDiagCaseRequest(
-                archived_by=operator,
-                archive_reason=SUPERSEDE_REASON,
-            ),
+async def _delete_builtin_cases(report_id: str) -> dict[str, Any]:
+    """Delete only cases created by a verified built-in import, in one transaction."""
+    async with PGManager.session() as session:
+        # Match against the original importer, which can change between deployments.
+        # An 'existing' outcome only links an earlier case and does not confer ownership.
+        batches = await session.execute(
+            select(ReportImportBatch.imported_by, ReportImportItem.case_result_json)
+            .join(ReportImportItem, ReportImportItem.batch_id == ReportImportBatch.batch_id)
+            .where(
+                ReportImportItem.report_id == report_id,
+                ReportImportItem.status.in_((STATUS_IMPORTED, STATUS_DUPLICATE)),
+                ReportImportBatch.source_name == DEFAULT_SOURCE_NAME,
+                ReportImportBatch.declared_verified.is_(True),
+                ReportImportBatch.build_cases.is_(True),
+            )
         )
-        archived.append(case.id)
+        owned = {
+            (item["case_id"], importer)
+            for importer, outcomes in batches
+            for item in outcomes or []
+            if item.get("status") == CASE_CONFIRMED and item.get("case_id")
+        }
+        cases = await session.execute(
+            select(DiagCaseLibrary.id, DiagCaseLibrary.created_by, DiagCaseLibrary.confirmation_source)
+            .where(DiagCaseLibrary.report_id == report_id, DiagCaseLibrary.existed_status.is_(True))
+            .order_by(DiagCaseLibrary.id).with_for_update()
+        )
+        deleted, retained = [], []
+        for case_id, creator, source in cases:
+            if source == "import" and (case_id, creator) in owned:
+                deleted.append(case_id)
+            else:
+                retained.append(case_id)
+
+        disabled = 0
+        if deleted:
+            cards = await session.execute(
+                select(PhenomenonIndex).where(PhenomenonIndex.case_id.in_(deleted))
+                .order_by(PhenomenonIndex.doc_id).with_for_update()
+            )
+            for card in cards.scalars():
+                # Keep report-backed text when the source report is still in use.
+                if not retained or card.content_source != PhenomenonContentSource.REPORT:
+                    await PhenomenonIndexPGManager.disable_card(
+                        card.doc_id, reason="builtin_case_deleted", session=session
+                    )
+                    disabled += 1
+                await PhenomenonIndexPGManager.remove_case_pointer(
+                    card.doc_id, fallback_verification=VerificationLevel.SUSPECTED.value, session=session
+                )
+            await session.execute(delete(DiagCaseLibrarySignal).where(DiagCaseLibrarySignal.case_id.in_(deleted)))
+            await session.execute(delete(DiagCaseLibrary).where(DiagCaseLibrary.id.in_(deleted)))
+        return {"deleted_cases": deleted, "retained_cases": retained, "disabled_cards": disabled}
+
+
+async def supersede_report(report_id: str, operator: str) -> dict[str, Any]:
+    """Remove obsolete packaged cases in containers, preserving host archive semantics."""
+    if not REPORT_ID_RE.fullmatch(report_id):
+        raise ValueError(f"refusing to supersede non-imported report id: {report_id}")
+    if sync_packaged_data():
+        result = await _delete_builtin_cases(report_id)
+        if result["retained_cases"]:
+            return {"report_id": report_id, **result, "removed_files": []}
+    else:
+        archived = []
+        for case in await _cases_bound_to(report_id):
+            await DiagCaseLibraryService.archive_case(
+                case.id, ArchiveDiagCaseRequest(archived_by=operator, archive_reason=SUPERSEDE_REASON)
+            )
+            archived.append(case.id)
+        result = {"archived_cases": archived}
     cleanup = await PhenomenonIndexService.handle_report_deleted(report_id)
     removed = _remove_report_files(report_id)
     return {
         "report_id": report_id,
-        "archived_cases": archived,
-        "disabled_cards": int(cleanup.get("disabled") or 0),
+        **result,
+        "disabled_cards": result.get("disabled_cards", 0) + int(cleanup.get("disabled") or 0),
         "removed_files": removed,
     }
 
@@ -202,40 +262,42 @@ async def sync_builtin_reports(
     force: bool = False,
     supersede: bool = True,
 ) -> dict[str, Any]:
-    """Seed an empty installation or explicitly replace its built-in archive.
-
-    Per-file failures keep the archive's hash in the state file: the material is
-    deterministic, so retrying on every start would stay red until the archive is
-    fixed. Unexpected exceptions leave the state untouched so the next start
-    retries.
-    """
+    """Check database and import state under the caller's deployment lock."""
     if not archive.is_file():
         return {"status": "skipped", "reason": "archive_missing", "archive": str(archive)}
     digest = archive_sha256(archive)
     state = read_state(state_path)
+    follow_package = sync_packaged_data()
+    same_archive = state.get("archive_sha256") == digest
     recorded = [
         str(rid) for rid in state.get("report_ids") or [] if REPORT_ID_RE.match(str(rid))
     ]
     if (
         not force
         and state.get("status") in {STATUS_COMPLETED, STATUS_PARTIAL}
-        and (recorded or state.get("archive_sha256") == digest)
+        and (recorded or same_archive)
     ):
         # Index rows alone can be rebuilt from the report volume after a database reset.
         missing = await _missing_report_rows(recorded)
         finalized = (await builtin_import_batches()).intersection(FINALIZED_BATCH_STATES)
-        if finalized:
+        current = (
+            same_archive and state["status"] == STATUS_COMPLETED and STATUS_COMPLETED in finalized
+            and bool(recorded) and not missing and not state.get("pending_supersede")
+        )
+        if finalized and (not follow_package or current):
             return {
                 "status": "skipped",
-                "reason": "already_imported" if state.get("archive_sha256") == digest
-                else "existing_installation",
+                "reason": "already_imported" if same_archive else "existing_installation",
                 "archive_sha256": state.get("archive_sha256"),
                 "report_count": len(recorded) - len(missing),
             }
-        logger.warning(
-            "Existing built-in report state has no finalized batch in this database; importing again",
-        )
-        state = {}
+        if not finalized:
+            logger.warning("No finalized built-in batch in this database; importing again")
+            state = {}
+            recorded = []
+        else:
+            logger.info("Refreshing built-in reports: %s -> %s, previous status=%s, missing=%d",
+                        state.get("archive_sha256"), digest, state["status"], len(missing))
 
     result = await import_reports(
         archive,
@@ -261,17 +323,27 @@ async def sync_builtin_reports(
     failures = [
         {"file": item.original_name, "error": item.error or item.status}
         for item in result.items
-        if item.status not in {STATUS_IMPORTED, STATUS_DUPLICATE}
+        if item.status not in {STATUS_IMPORTED, STATUS_DUPLICATE} or (follow_package and item.error)
     ]
+    if follow_package and not failures and (not active_ids or result.status != STATUS_COMPLETED):
+        failures.append({"file": archive.name, "error": "incomplete_case_import"})
 
     superseded: list[dict[str, Any]] = []
+    pending: list[str] = []
     if supersede:
-        stale = [rid for rid in state.get("report_ids") or [] if rid not in set(active_ids)]
+        # A partial import must not retire the last usable archive. Keep the
+        # previous IDs across retries, including any failed cleanup operations.
+        active = set(active_ids)
+        previous = dict.fromkeys(recorded + (state.get("pending_supersede") or []))
+        stale = [rid for rid in previous if rid not in active and REPORT_ID_RE.fullmatch(rid)]
+        if follow_package and failures:
+            pending, stale = stale, []
         for report_id in stale:
             try:
                 superseded.append(await supersede_report(report_id, operator))
             except Exception as exc:  # noqa: BLE001 - keep the rest of the set consistent
                 logger.exception("supersede failed for %s", report_id)
+                pending.append(report_id)
                 failures.append({"file": report_id, "error": f"supersede_failed: {exc}"})
 
     status = STATUS_COMPLETED if not failures else STATUS_PARTIAL
@@ -285,6 +357,7 @@ async def sync_builtin_reports(
             "imported_at": local_now().strftime("%Y-%m-%d %H:%M:%S"),
             "operator": operator,
             "report_ids": active_ids,
+            "pending_supersede": pending,
             "failures": failures,
             "summary": result.summary,
             "superseded": superseded,

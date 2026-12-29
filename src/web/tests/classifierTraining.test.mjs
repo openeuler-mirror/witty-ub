@@ -35,6 +35,15 @@ test('完成状态展示样本数且不把跳过案例伪装为已训练', () =>
   assert.match(notice.detail, /2 个案例.*未纳入训练/)
 })
 
+test('内置报告导入失败时显示告警和排查指引', () => {
+  const notice = classifierTrainingNotice(state('import_failed', {
+    message: '内置报告同步失败，部分报告导入失败。请检查 builtin_report_import.log。',
+  }))
+  assert.equal(notice.tone, 'danger')
+  assert.equal(notice.title, '内置报告同步失败')
+  assert.match(notice.detail, /部分报告导入失败.*builtin_report_import.log/)
+})
+
 test('训练失败和接口不可用不会显示为训练完成', () => {
   assert.equal(classifierTrainingNotice(state('failed')).tone, 'danger')
   const notice = classifierTrainingNotice(state('ready'), true)

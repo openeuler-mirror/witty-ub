@@ -154,6 +154,10 @@ def test_installation_seed_survives_package_updates(tmp_path, monkeypatch):
     module.preserve_seed_assets(rt)
     assert module.dataset_fingerprint([case()]) == first
     assert (module.seed_assets(rt)/'bank.gz').read_bytes() == b'original'
+    monkeypatch.setenv('WITTY_SYNC_PACKAGED_DATA', '1')
+    assert module.seed_assets(rt) == assets
+    assert module.dataset_fingerprint([case()]) != first
+    assert (registry/'seed'/'bank.gz').read_bytes() == b'original'
 
 
 @pytest.fixture
@@ -209,6 +213,43 @@ async def test_classifier_upgrade_retains_active_model_until_confirmed_cases_cha
     await Service.reconcile()
     assert (await Service.status())['model_version'] == 'model-1'
     assert len(env.builds[1]['additions']) == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_container_import_overrides_ready_notice_until_recovered(training_env, monkeypatch):
+    env = training_env
+    env.cases.append(case())
+    monkeypatch.setenv('WITTY_SYNC_PACKAGED_DATA', '1')
+    monkeypatch.setenv('WITTY_DIR', str(env.root))
+    await Service.reconcile()
+    path = env.root / '.builtin-reports-status'
+    path.write_text('importing\n')
+    assert (await Service.status())['status'] == 'importing'
+    path.write_text('failed 内置报告同步失败，请检查 builtin_report_import.log\n')
+    state = await Service.status()
+    assert state['status'] == 'import_failed' and 'builtin_report_import.log' in state['message']
+    with monkeypatch.context() as patch:
+        patch.setattr(Service, 'lease', lambda: pytest.fail('partial data must not be trained'))
+        await Service.tick()
+    path.write_text('ready\n')
+    assert (await Service.status())['status'] == 'ready'
+
+
+@pytest.mark.asyncio
+async def test_container_refreshes_changed_baseline_once(training_env, monkeypatch):
+    env = training_env
+    env.cases.append(case())
+    await Service.reconcile()
+    monkeypatch.setenv('WITTY_SYNC_PACKAGED_DATA', '1')
+    monkeypatch.setenv('WITTY_DIR', str(env.root))
+    (env.root / '.builtin-reports-status').write_text('ready\n')
+    monkeypatch.setattr(module, 'dataset_fingerprint', lambda cases: 'new-package')
+    assert (await Service.status())['status'] == 'pending'
+    await Service.reconcile()
+    await Service.reconcile()
+    assert len(env.builds) == 2
+    assert env.builds[-1]['fingerprint'] == 'new-package'
+    assert (await Service.status())['status'] == 'ready'
 
 
 @pytest.mark.asyncio

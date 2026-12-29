@@ -23,7 +23,7 @@ for rule, expected in [("urma_post_api", "URMA故障"), ("send_wr_fail", "Worker
 
 # Older images reject this first argument before a deployment replaces a container.
 case "${1:-}" in
---report-runtime-v2|--report-cache-v1) shift ;;
+--report-runtime-v3|--report-runtime-v2|--report-cache-v1) shift ;;
 esac
 case "${1:?missing role}" in
 all|backend|frontend) ;;
@@ -31,6 +31,7 @@ all|backend|frontend) ;;
 esac
 if [ "$1" != frontend ]; then
     test -s /usr/local/bin/migrate_uploads.py
+    grep -Fq 'export WITTY_SYNC_PACKAGED_DATA=' /entrypoint.sh
     check_runtime "$root/classifier-runtime" "$(dirname "$WITTY_REPORT_RENDERER")" \
         --archive "${WITTY_BUILTIN_REPORT_ARCHIVE:-/usr/share/witty-ub/builtin-reports/reports.zip}"
     grep -Fq 'TraceFailureEvent.id.asc()' "$root/latency/database/managers/log_failure_event.py"
@@ -38,6 +39,10 @@ if [ "$1" != frontend ]; then
 from inspect import signature
 from pathlib import Path
 from latency.services.log_file import LogFileService
+from latency.access.builtin_reports_cli import sync_exit_code
+from latency.services.fault_classifier import report_sync_status
+if sync_exit_code({"status": "partial"}) != 10:
+    raise SystemExit("Missing built-in report failure notification")
 from latency.routers.case_library import download_log_file, report_logs
 from latency.routers.diag_case_library import get_classifier_training_status
 from latency.routers.log_parse_result import list_log_parse_results, ListLogParseResultRequest

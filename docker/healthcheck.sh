@@ -26,6 +26,14 @@ role="${WITTY_ROLE:-all}"
 if [ "$role" = "frontend" ]; then
     curl -sf --max-time 2 --noproxy '*' "${WITTY_BACKEND_URL:-http://127.0.0.1:9772}/health_check"
 else
+    status_file="${WITTY_DIR:-/var/witty-ub}/.builtin-reports-status"
+    if [ -f "$status_file" ]; then
+        status=$(cat "$status_file")
+        if [[ "$status" == failed* ]]; then
+            echo "${status#failed }" >&2
+            exit 1
+        fi
+    fi
     curl -sf --max-time 2 --noproxy 127.0.0.1 http://127.0.0.1:9772/health_check
 fi
 if [ "$role" = "all" ] || [ "$role" = "frontend" ]; then

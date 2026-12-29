@@ -17,9 +17,9 @@ status_codes 匹配的，直接拿未见码去召回必然空转。本脚本按�
 
 用法：
   python3 suggest_similar_codes.py --codes "1005,1007"
-  python3 suggest_similar_codes.py --features /tmp/features.json
-  python3 suggest_similar_codes.py --features /tmp/features.json --pick "1004,1009" --apply
-  python3 suggest_similar_codes.py --codes 1005 --json /tmp/similar.json
+  python3 suggest_similar_codes.py --features "${work:?}/features.json"
+  python3 suggest_similar_codes.py --features "${work:?}/features.json" --pick "1004,1009" --apply
+  python3 suggest_similar_codes.py --codes 1005 --json "${work:?}/similar.json"
 """
 from __future__ import annotations
 

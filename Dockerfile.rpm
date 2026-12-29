@@ -17,6 +17,8 @@ COPY witty_ub_diagnostician/skills/diagnostic-report-generation/ /usr/share/witt
 COPY witty_ub_diagnostician/skills/case-matching/scripts/ /var/witty-ub/classifier-runtime/scripts/
 COPY witty_ub_diagnostician/skills/case-matching/assets/default_label_policy/ /var/witty-ub/classifier-runtime/assets/default_label_policy/
 COPY data/builtin-reports/builtin-diagnostic-reports.zip /usr/share/witty-ub/builtin-reports/reports.zip
+COPY src/plugins/latency/access/builtin_reports_cli.py /var/witty-ub/latency/access/
+COPY src/plugins/latency/services/builtin_reports.py src/plugins/latency/services/report_import.py src/plugins/latency/services/fault_classifier.py /var/witty-ub/latency/services/
 COPY src/plugins/latency/database/managers/log_failure_event.py /var/witty-ub/latency/database/managers/
 COPY src/plugins/latency/services/log_file.py /var/witty-ub/latency/services/
 COPY src/plugins/latency/routers/case_library.py /var/witty-ub/latency/routers/

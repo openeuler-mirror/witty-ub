@@ -50,13 +50,32 @@ def fingerprint(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ens
 def now():return local_now().isoformat(timespec='seconds')
 
 
+def sync_packaged_data():
+    """Containers opt into the image's report archive and matching training baseline together."""
+    return os.environ.get('WITTY_SYNC_PACKAGED_DATA', '0') != '0'
+
+
+def report_sync_status():
+    if not sync_packaged_data():
+        return 'disabled'
+    path = Path(os.environ.get('WITTY_DIR', '/var/witty-ub')) / '.builtin-reports-status'
+    try:
+        return path.read_text(encoding='utf-8').strip()
+    except OSError:
+        return 'failed 无法读取内置报告同步状态，请联系管理员检查容器日志。'
+
+
 def seed_assets(rt):
+    if sync_packaged_data():
+        return rt.ASSETS
     installed = rt.model_registry.model_root()/'seed'
     return installed if (installed/'manifest.json').is_file() else rt.ASSETS
 
 
 def preserve_seed_assets(rt):
     """Pin the installation's training baseline separately from package updates."""
+    if sync_packaged_data():
+        return
     root = rt.model_registry.model_root()
     installed = root/'seed'
     if installed.is_dir():
@@ -116,9 +135,10 @@ class FaultClassifierService:
         current=await FaultClassifierService.cases();state=FaultClassifierService._read()
         digest=dataset_fingerprint(current);phase=state.get('status','idle')
         confirmed_digest = state.get('confirmed_cases_fingerprint')
-        changed = (fingerprint(current) != confirmed_digest if confirmed_digest is not None
+        changed = (fingerprint(current) != confirmed_digest if confirmed_digest is not None and not sync_packaged_data()
                    else digest != state.get('trained_fingerprint') and bool(current or state.get('trained_fingerprint')))
-        if await import_in_progress():phase='importing'
+        sync_status = report_sync_status()
+        if sync_status == 'importing' or await import_in_progress():phase='importing'
         elif FaultClassifierService._error:phase='failed'
         elif phase!='training' and changed and not (phase=='failed' and digest==state.get('attempt_fingerprint')):phase='pending'
         messages={'idle':'当前使用内置故障分类器，已确认案例变更后将自动训练。',
@@ -137,6 +157,8 @@ class FaultClassifierService:
         message = messages.get(phase,messages['idle'])
         if phase == 'ready' and origin == 'bundled':
             message = '有效训练语料与内置语料一致，已复用内置故障分类器。'
+        if sync_status.startswith('failed '):
+            phase, message = 'import_failed', sync_status.removeprefix('failed ')
         return {'status':phase,'message':message,'classifier_origin':origin,
             'confirmed_case_count':len(current),'sample_count':state.get('sample_count'),
             'skipped_case_count':state.get('skipped_case_count',0),'model_version':state.get('model_version'),
@@ -170,6 +192,10 @@ class FaultClassifierService:
         from latency.services.builtin_reports import bootstrap_incomplete
 
         if os.environ.get('WITTY_CLASSIFIER_AUTO_TRAIN','1').lower() in ('0','false','off'):return
+        # Individual reports commit independently. Never publish a model built
+        # from a partially imported archive, even after the importer releases its lock.
+        if report_sync_status() not in ('ready', 'disabled'):
+            return
         try:
             async with FaultClassifierService.lease() as acquired:
                 if acquired and not await bootstrap_incomplete():
@@ -191,13 +217,14 @@ class FaultClassifierService:
         registry=runtime().model_registry
         active=registry.active_directory()
         if (state.get('family_weights') == runtime().family_training.WEIGHTS
+                and (not sync_packaged_data() or state.get('trained_fingerprint') == digest)
                 and state.get('confirmed_cases_fingerprint') == confirmed_digest
                 and (state.get('status') == 'idle' or (active is not None and state.get('status') in
                      ('ready', 'insufficient_data') and state.get('model_version') == active.name))):
             return
         if active is not None:
             manifest=registry.read_json(active/'manifest.json',{})
-            if ((manifest.get('family_weights') == runtime().family_training.WEIGHTS
+            if ((not sync_packaged_data() and manifest.get('family_weights') == runtime().family_training.WEIGHTS
                      and manifest.get('confirmed_cases_fingerprint') == confirmed_digest)
                     or manifest.get('dataset_fingerprint') == digest):
                 state.update(status='insufficient_data' if manifest.get('classifier_disabled_reason') else 'ready',

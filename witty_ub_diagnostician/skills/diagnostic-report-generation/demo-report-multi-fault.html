@@ -1151,7 +1151,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           <td><span class="chip chip-role-primary">主故障</span></td>
           <td><span class="chip chip-status-confirmed">已确认</span></td>
           <td><span class="chip chip-sev-P1">P1</span></td>
-          <td class="roster-scope">host-101 / pod-worker-3；67.6% 故障 trace；12:03-12:11</td>
+          <td class="roster-scope">67.6%</td>
           <td class="mono">92%</td>
         </tr>
       
@@ -1161,7 +1161,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           <td><span class="chip chip-role-secondary">次生故障</span></td>
           <td><span class="chip chip-status-confirmed">已确认</span></td>
           <td><span class="chip chip-sev-P2">P2</span></td>
-          <td class="roster-scope">host-102 / pod-worker-7；22.0% 故障 trace；12:05-12:15</td>
+          <td class="roster-scope">22.0%</td>
           <td class="mono">85%</td>
         </tr>
       
@@ -1171,7 +1171,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           <td><span class="chip chip-role-independent">独立故障</span></td>
           <td><span class="chip chip-status-confirmed">已确认</span></td>
           <td><span class="chip chip-sev-P3">P3</span></td>
-          <td class="roster-scope">host-105 / pod-worker-9；5.1% 故障 trace；12:20-12:24</td>
+          <td class="roster-scope">5.1%</td>
           <td class="mono">78%</td>
         </tr>
       
@@ -1671,7 +1671,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       <div class="conclusion-cards">
         <div class="conclusion-card"><div class="card-label">故障域</div><div class="card-value">未知故障</div></div>
         <div class="conclusion-card"><div class="card-label">故障组件</div><div class="card-value">-</div></div>
-        <div class="conclusion-card"><div class="card-label">影响范围</div><div class="card-value">67.6%</div><div class="card-sub">pod-worker-3 集中</div></div>
+        <div class="conclusion-card"><div class="card-label">影响范围</div><div class="card-value">67.6%</div><div class="card-sub">12:03-12:11，异常集中在 host-101 / pod-worker-3</div></div>
         <div class="conclusion-card"><div class="card-label">置信度</div><div class="card-value">92%</div></div>
       </div>
 
@@ -2259,7 +2259,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       <div class="conclusion-cards">
         <div class="conclusion-card"><div class="card-label">故障域</div><div class="card-value">软件</div></div>
         <div class="conclusion-card"><div class="card-label">故障组件</div><div class="card-value">Worker故障</div></div>
-        <div class="conclusion-card"><div class="card-label">影响范围</div><div class="card-value">22.0%</div><div class="card-sub">pod-worker-7 集中</div></div>
+        <div class="conclusion-card"><div class="card-label">影响范围</div><div class="card-value">22.0%</div><div class="card-sub">12:05-12:15，异常集中在 host-102 / pod-worker-7</div></div>
         <div class="conclusion-card"><div class="card-label">置信度</div><div class="card-value">85%</div></div>
       </div>
 
@@ -2334,7 +2334,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       <div class="conclusion-cards">
         <div class="conclusion-card"><div class="card-label">故障域</div><div class="card-value">软件</div></div>
         <div class="conclusion-card"><div class="card-label">故障组件</div><div class="card-value">容器故障</div></div>
-        <div class="conclusion-card"><div class="card-label">影响范围</div><div class="card-value">5.1%</div><div class="card-sub">pod-worker-9 单点</div></div>
+        <div class="conclusion-card"><div class="card-label">影响范围</div><div class="card-value">5.1%</div><div class="card-sub">12:20-12:24，仅影响 host-105 / pod-worker-9</div></div>
         <div class="conclusion-card"><div class="card-label">置信度</div><div class="card-value">78%</div></div>
       </div>
 

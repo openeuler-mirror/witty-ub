@@ -276,6 +276,14 @@ def test_flat_single_fault_report_uses_the_synthetic_id_and_is_rejected():
     assert str(exc_info.value) == "fault_not_found"
 
 
+@pytest.mark.parametrize("confidence", [0, 0.75])
+def test_draft_uses_conclusion_confidence_over_legacy_value(confidence):
+    payload = _payload()
+    payload["faults"][0]["conclusion"]["confidence"] = confidence
+    preview = build_draft_from_fault(REPORT_ID, payload, "F01", SIDECAR_HASH)
+    assert preview.draft["confidence"] == confidence
+
+
 def test_confidence_accepts_text_percent_and_clamps():
     for value, expected in ((85, 0.85), (0.42, 0.42), ("85%", 0.85), (150, 1.0), ("x", 0.0)):
         payload = copy.deepcopy(_payload())

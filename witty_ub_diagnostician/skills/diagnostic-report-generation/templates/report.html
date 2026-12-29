@@ -1061,7 +1061,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {%- if faults -%}
   {%- set fault_list = faults -%}
 {%- else -%}
-  {%- set fault_list = [{'id':'F01','title':'诊断故障','role':'primary','status':'confirmed','severity':'P2','confidence':conclusion.confidence,'affected_scope':conclusion.affected_scope_desc,'category':category,'conclusion':conclusion,'error':error,'latency':latency,'root_cause':root_cause,'propagation':propagation,'evidence_traces':evidence_traces,'knowledge_matches':knowledge_matches,'solution':solution,'source_code':source_code}] -%}
+  {%- set fault_list = [{'id':'F01','title':'诊断故障','role':'primary','status':'confirmed','severity':'P2','category':category,'conclusion':conclusion,'error':error,'latency':latency,'root_cause':root_cause,'propagation':propagation,'evidence_traces':evidence_traces,'knowledge_matches':knowledge_matches,'solution':solution,'source_code':source_code}] -%}
 {%- endif -%}
 {%- set counted = basic_info.trace_counts is defined -%}
 {%- set counts = basic_info.trace_counts -%}
@@ -1081,11 +1081,15 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {%- set incident_text = incident_text or '事件摘要待补充' -%}
 {%- set report_confidence = inc.confidence -%}
 {%- if not is_multi and (report_confidence is undefined or report_confidence is none) -%}
-  {%- set report_confidence = main_fault.confidence -%}
+  {%- set report_confidence = main_conclusion.confidence -%}
 {%- endif -%}
 {%- set rels = fault_relations if fault_relations else [] -%}
 {%- set acts = action_plan if action_plan else [] -%}
 {%- set sec_ns = namespace(n=0) -%}
+
+{% macro m_scope(pct, desc=none) -%}
+  {%- if pct is defined and pct not in (none, '') -%}{{ pct }}%{%- else -%}{{ (desc | summary_text) or '—' }}{%- endif -%}
+{%- endmacro %}
 
 {% macro m_fault_cards(c, confidence, hero=false, overall=false) %}
 {% set card = 'hero-metric' if hero else 'conclusion-card' %}
@@ -1102,8 +1106,9 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     {% set use_counts = counted and (overall or not is_multi) %}
     {% set scope_pct = counts.affected_ratio if use_counts else c.affected_scope_pct %}
     <div class="{{ label }}"{% if overall %} title="{{ '全报告异常 Trace 占比' if use_counts else '主故障影响占比' }}"{% endif %}>{{ '全报告异常 Trace 占比' if counted and not is_multi else '影响范围' }}</div>
-    <div class="{{ value }}">{% if scope_pct is defined and scope_pct not in (none, '') %}{{ scope_pct }}%{% else %}—{% endif %}</div>
-    {% if not overall and not hero and c.affected_scope_desc %}<div class="card-sub">{% if counted and not is_multi %}本故障影响范围：{% endif %}{{ c.affected_scope_desc }}</div>{% endif %}
+    {% set use_desc = is_multi and not overall and (scope_pct is undefined or scope_pct in (none, '')) %}
+    <div class="{{ value }}">{{ m_scope(scope_pct, c.affected_scope_desc if use_desc else none) }}</div>
+    {% if not overall and not hero and not use_desc and c.affected_scope_desc %}<div class="card-sub">{% if counted and not is_multi %}本故障影响范围：{% endif %}{{ c.affected_scope_desc }}</div>{% endif %}
   </div>
   <div class="{{ card }}"><div class="{{ label }}">置信度</div><div class="{{ value }}">{{ confidence | confidence_pct }}</div></div>
 </div>
@@ -1756,8 +1761,9 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           <td><span class="chip chip-role-{{ f.role }}">{% if f.role == 'primary' %}主故障{% elif f.role == 'secondary' %}次生故障{% else %}独立故障{% endif %}</span></td>
           <td><span class="chip chip-status-{{ f.status }}">{% if f.status == 'confirmed' %}已确认{% elif f.status == 'suspected' %}疑似{% elif f.status == 'excluded' %}已排除{% else %}{{ f.status }}{% endif %}</span></td>
           <td>{% if f.severity %}<span class="chip chip-sev-{{ f.severity }}">{{ f.severity }}</span>{% else %}<span class="text-gray">—</span>{% endif %}</td>
-          <td class="roster-scope">{{ f.affected_scope or '—' }}</td>
-          <td class="mono">{{ f.confidence | confidence_pct }}</td>
+          {% set c = f.conclusion or {} %}
+          <td class="roster-scope">{{ m_scope(c.affected_scope_pct, c.affected_scope_desc) }}</td>
+          <td class="mono">{{ c.confidence | confidence_pct }}</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -1965,6 +1971,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
   </div>
   <div class="section-body">
     {% for f in fault_list %}
+    {% set confidence = (f.conclusion or {}).confidence %}
     <details class="fault-archive role-{{ f.role }} status-{{ f.status }}" id="fault-{{ f.id }}"{% if not is_multi %} open{% endif %}>
       <summary class="fa-header">
         <span class="fa-id role-{{ f.role }}">{{ f.id }}</span>
@@ -1974,7 +1981,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
           <span class="chip chip-role-{{ f.role }}">{% if f.role == 'primary' %}主故障{% elif f.role == 'secondary' %}次生故障{% else %}独立故障{% endif %}</span>
           <span class="chip chip-status-{{ f.status }}">{% if f.status == 'confirmed' %}已确认{% elif f.status == 'suspected' %}疑似{% elif f.status == 'excluded' %}已排除{% else %}{{ f.status }}{% endif %}</span>
           {% if f.severity %}<span class="chip chip-sev-{{ f.severity }}">{{ f.severity }}</span>{% endif %}
-          {% if f.confidence is defined and f.confidence is not none %}<span class="chip chip-conf">置信 {{ f.confidence | confidence_pct }}</span>{% endif %}
+          {% if confidence is defined and confidence is not none %}<span class="chip chip-conf">置信 {{ confidence | confidence_pct }}</span>{% endif %}
         </span>
         <span class="fa-ctrl"><span class="fa-hint"></span><span class="fa-chevron" aria-hidden="true">&#9656;</span></span>
         {% if f.conclusion and f.conclusion.one_line_conclusion | summary_text %}<span class="fa-oneline">{{ f.conclusion.one_line_conclusion }}</span>{% endif %}
@@ -1986,7 +1993,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
         {% if f.status == 'suspected' %}
         <div class="fa-secondary-note" style="background:#f2f4f7;border-color:#e2e6ec;color:#5D6B7A;">本故障为候选假设，根因尚未确认，下列结论与证据仅供参考，不能直接认定。</div>
         {% endif %}
-        {% if f.conclusion %}<h4 class="fa-sub">故障结论</h4>{{ m_conclusion(f.conclusion, f.conclusion.confidence if f.conclusion.confidence is not none else f.confidence) }}{% endif %}
+        {% if f.conclusion %}<h4 class="fa-sub">故障结论</h4>{{ m_conclusion(f.conclusion, confidence) }}{% endif %}
         {% if f.error and not f.simplified %}<h4 class="fa-sub">通断故障分布</h4>{{ m_error(f.error) }}{% endif %}
         {% if f.latency %}<h4 class="fa-sub">时延阶段定位</h4>{{ m_latency(f.latency) }}{% endif %}
         {% if not f.simplified %}

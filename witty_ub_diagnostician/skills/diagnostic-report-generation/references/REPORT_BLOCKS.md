@@ -35,10 +35,16 @@
   "role": "primary",
   "status": "confirmed",
   "severity": "P1",
-  "confidence": 0.92,
   "category": "mixed",
-  "affected_scope": "host-101 / pod-worker-3；67.6% 故障 trace；12:03-12:11",
-  "conclusion": {"domain": "软件", "component": "Worker故障", "type": "Worker故障-进程退出"},
+  "conclusion": {
+    "one_line_conclusion": "pod-worker-3 的 Worker 进程退出，导致请求失败。",
+    "domain": "软件",
+    "component": "Worker故障",
+    "type": "Worker故障-进程退出",
+    "affected_scope_pct": 67.6,
+    "affected_scope_desc": "host-101 / pod-worker-3，12:03-12:11",
+    "confidence": 0.92
+  },
   "error": {},
   "latency": {},
   "root_cause": {},
@@ -56,7 +62,9 @@
 - `role`: `primary` 主故障 / `secondary` 次生故障 / `independent` 独立故障
 - `status`: `confirmed` 已确认 / `suspected` 疑似（候选假设，模板有专门提示条）/ `excluded` 已排除
 - `severity`: `P1` / `P2` / `P3`
-- `confidence`: 统一为 `0.0~1.0` 的 JSON number，最多两位小数；页面自动显示为百分比。
+- 每条故障只在 `conclusion` 中填写影响范围和置信度。多故障清单和档案共用这组字段。
+- `conclusion.affected_scope_pct` 填百分数，不带百分号。缺少占比时显示 `conclusion.affected_scope_desc` 的文字说明。占比和置信度为零时均显示为 `0%`。
+- `conclusion.confidence` 统一为 `0.0~1.0` 的 JSON number，最多两位小数；页面自动显示为百分比。
   新报告不得填写 `high`、`高`、`92`、`"92%"` 或 `"高92%"`。
 - `category`（异常类别，控制档案头标签）：`error` 错误/通断类（连接失败、错误码突增）/ `latency` 时延类（P99 超阈、慢调用，可无报错）/ `mixed` 时延与错误并存且同源（如丢包既导致慢又导致超时错误）。
 
@@ -264,7 +272,7 @@ GET/SET 各一套，展示 Top 错误码构成和时间窗 × 错误码热力表
   "type": "网卡故障-抖动",
   "fault_function": "TcpConnector::connect()",
   "fault_function_loc": "src/transport/tcp_connector.cpp:161",
-  "affected_scope_pct": "67.6",
+  "affected_scope_pct": 67.6,
   "affected_scope_desc": "pod-worker-3 集中",
   "confidence": 0.92,
   "key_findings": [

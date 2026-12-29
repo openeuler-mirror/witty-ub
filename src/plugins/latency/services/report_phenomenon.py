@@ -572,6 +572,12 @@ def fault_conclusion(fault: dict) -> dict:
     return _as_dict(fault.get("conclusion"))
 
 
+def fault_confidence(fault: dict) -> Any:
+    """Read the conclusion score, falling back to the legacy fault field."""
+    confidence = fault_conclusion(fault).get("confidence")
+    return fault.get("confidence") if confidence is None else confidence
+
+
 def fault_operation(payload: dict) -> str | None:
     return _fault_operation(payload)
 

@@ -19,7 +19,7 @@
 | 解决方案 | `solution.short_term[]`、`solution.long_term[]`、`solution.verification[]`（每项为渲染文本） | `solution.steps[]{step,action,expected,risk}`、`solution.conclusion` |
 | 知识库匹配 | `knowledge_matches[]{id,rank,stars,match_logic,symptom,root_cause,solution}` | `knowledge_matches[]{title,summary,confidence}` |
 | 时延阶段 | `latency.stages[]{name,p50,p90,p99,baseline,ratio,share,status,detail}` | `latency.stages[]{p50,p90,max,share_pct}`（p99 自动从 max/p90 兜底） |
-| 结论 | `conclusion{domain,component,type,affected_scope_pct,affected_scope_desc,confidence,key_findings}` | 历史报告兼容空分类 |
+| 结论 | `conclusion{domain,component,type,affected_scope_pct,affected_scope_desc,confidence,key_findings}` | 历史报告兼容空分类，缺失的置信度和范围说明可从旧字段 `faults[].confidence`、`faults[].affected_scope` 迁移 |
 
 > 关键纪律：`root_cause` 提供对象时 `reasoning_chain[]{step_label,title,...}` 或
 > `confirmed_root_cause` 至少一项有效；`propagation` 提供对象时 `chain[]` 每节点至少

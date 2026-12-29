@@ -1,5 +1,7 @@
 """CLI regression tests for validation-only and rendering separation."""
 import io
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import json
 import tempfile
 import unittest
@@ -67,7 +69,8 @@ class RenderReportCliTest(unittest.TestCase):
                     self.assertIn(f"workflow.{field}", stderr.getvalue())
                 self.assertFalse(output.exists())
                 self.assertFalse(output.with_suffix(".json").exists())
-            for workflow in (None, {"session_id": " ", "total_steps": None, "api_calls": [], "duration": "null"}):
+            for index, workflow in enumerate((None, {"session_id": " ", "total_steps": None, "api_calls": [], "duration": "null"})):
+                output = Path(temp, f"preview-{index}.html")
                 data["workflow"] = workflow
                 source.write_text(json.dumps(data), encoding="utf-8")
                 with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
@@ -433,7 +436,7 @@ class RenderReportCliTest(unittest.TestCase):
 
         render_report.normalize_compat(data)
 
-        self.assertEqual(data["faults"][0]["confidence"], 0.9)
+        self.assertNotIn("confidence", data["faults"][0])
         self.assertEqual(data["faults"][0]["conclusion"]["confidence"], 0.9)
         self.assertEqual(data["incident_summary"]["confidence"], 0.9)
         self.assertEqual(data["fault_relations"][0]["confidence"], 0.9)
@@ -451,8 +454,8 @@ class RenderReportCliTest(unittest.TestCase):
 
     def test_rendered_confidence_is_always_a_percentage(self):
         data = report_data()
-        data["faults"][0]["confidence"] = 0.9
         data["faults"][0]["conclusion"]["confidence"] = 0.9
+        data["incident_summary"] = {"primary_fault_id": "F01", "fault_count": 1}
         render_report.normalize_compat(data)
 
         html = render_report.render_report_html(
@@ -490,6 +493,45 @@ class RenderReportCliTest(unittest.TestCase):
                         count,
                     )
 
+    def test_roster_and_archives_use_the_same_fault_metrics(self):
+        data = report_data()
+        primary = data["faults"][0]
+        primary["conclusion"].update(affected_scope_pct=0.1, affected_scope_desc="1/1001", confidence=0.75)
+        secondary = report_data()["faults"][0]
+        secondary.update(id="F02", role="secondary", affected_scope="旧范围", confidence=0.6)
+        secondary["conclusion"].update(affected_scope_pct=0, confidence=0)
+        data["faults"].append(secondary)
+        data["incident_summary"] = {"fault_count": 2, "one_line_conclusion": "两个故障", "confidence": 0.82}
+        data["fault_relations"] = [{"from": "F01", "to": "F02", "type": "causes", "evidence": "同窗传播"}]
+        data["basic_info"]["trace_counts"] = None
+        render_report.normalize_compat(data)
+        self.assertEqual(render_report.validate(data)[0], [])
+
+        def check_metrics(expected):
+            html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+            roster = html.split('id="roster"', 1)[1].split('</table>', 1)[0]
+            for fid, scope, confidence in expected:
+                row = roster.split(f'href="#fault-{fid}"', 1)[1].split('</tr>', 1)[0]
+                self.assertIn(f'<td class="roster-scope">{scope}</td>', row)
+                self.assertIn(f'<td class="mono">{confidence}</td>', row)
+                archive = html.split(f'id="fault-{fid}"', 1)[1].split('</details>', 1)[0]
+                scope_card = archive.split('影响范围</div>', 1)[1].lstrip()
+                self.assertTrue(scope_card.startswith(f'<div class="card-value">{scope}</div>'))
+                self.assertIn(f'置信度</div><div class="card-value">{confidence}</div>', archive)
+                if confidence != "—":
+                    self.assertIn(f'置信 {confidence}</span>', archive)
+
+        check_metrics([("F01", "0.1%", "75%"), ("F02", "0%", "0%")])
+        self.assertNotIn("confidence", secondary)
+        self.assertNotIn("affected_scope", secondary)
+        primary["conclusion"].update(affected_scope_pct=None, affected_scope_desc=None, confidence=None)
+        secondary.update(affected_scope="旧范围", confidence=0.6)
+        secondary["conclusion"].update(affected_scope_pct="", confidence=None)
+        render_report.normalize_compat(data)
+        check_metrics([("F01", "—", "—"), ("F02", "旧范围", "60%")])
+        primary["conclusion"]["affected_scope_desc"] = "仅 <worker-1>"
+        check_metrics([("F01", "仅 &lt;worker-1&gt;", "—")])
+
     def test_multi_fault_sidecar_and_cards_use_primary_classification(self):
         data = report_data()
         primary = data["faults"][0]
@@ -498,7 +540,7 @@ class RenderReportCliTest(unittest.TestCase):
             type="Worker故障-进程申请不到CPU/内存/IO等资源",
             affected_scope_pct=0, affected_scope_desc="主故障范围",
         )
-        primary["confidence"] = 0.94
+        primary.update(confidence=0.94, affected_scope="旧报告范围")
         secondary = {
             **primary, "id": "F02", "role": "secondary", "confidence": 0.61,
             "conclusion": {
@@ -529,8 +571,13 @@ class RenderReportCliTest(unittest.TestCase):
                          ("软件", "Worker故障", "Worker故障-进程申请不到CPU/内存/IO等资源"))
         self.assertEqual(summary["overall_impact"], impact)
         self.assertEqual(summary["confidence"], 0.82)
+        self.assertEqual(sidecar["faults"][0]["conclusion"]["confidence"], 0.61)
+        self.assertEqual(sidecar["faults"][1]["conclusion"]["confidence"], 0.94)
+        self.assertEqual(sidecar["faults"][1]["conclusion"]["affected_scope_desc"], "主故障范围")
         self.assertEqual(sidecar["faults"][0]["conclusion"]["type"], "网卡故障-丢包")
         for fault in sidecar["faults"]:
+            self.assertNotIn("confidence", fault)
+            self.assertNotIn("affected_scope", fault)
             self.assertNotIn("first_level_label", fault["conclusion"])
             self.assertNotIn("second_level_label", fault["conclusion"])
         self.assertEqual(html.count(impact), 1)
@@ -711,85 +758,88 @@ class TimeHotspotChartTest(unittest.TestCase):
                 self.assertIsNone(chart["axis"])
 
 
-class CleanupTest(unittest.TestCase):
-    """旧报告清理：已确认与已绑案的报告必须留存。"""
+def _render_concurrently(root, index):
+    work = root / f"task-{index}"
+    work.mkdir()
+    marker = f"task-{index}-marker"
+    data = report_data()
+    data["report"]["title"] = marker
+    source = work / "labelled.json"
+    source.write_text(json.dumps(data))
+    matching = source.with_suffix(".matching")
+    matching.mkdir()
+    (matching / "report.json").write_text(json.dumps(marker))
+    with patch.dict("os.environ", {"WITTY_REPORT_DIR": str(root), "WITTY_API_BASE": ""}), \
+            patch.object(render_report.time, "strftime", return_value="20261001_090000"), \
+            redirect_stdout(io.StringIO()):
+        return render_report.main([str(source)])
 
-    OLD = "report_kb1_20261001_090000"
 
-    def _workspace(self, root: Path):
-        reports = root / "reports"
-        kb = reports / "kb1"
-        kb.mkdir(parents=True)
-        (kb / f"{self.OLD}.html").write_text("<html>old</html>", encoding="utf-8")
-        (kb / f"{self.OLD}.json").write_text("{}", encoding="utf-8")
-        data = report_data()
-        data["basic_info"]["kb_id"] = "kb1"
-        source = root / "input.json"
-        source.write_text(json.dumps(data), encoding="utf-8")
-        return reports, kb, source
+class PublishTest(unittest.TestCase):
+    def test_concurrent_same_second_preserves_all_reports_and_companions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kb = root / "validation-kb"
+            kb.mkdir()
+            old = kb / "report_validation-kb_20260901_090000.html"
+            old.write_text("old")
+            old.with_suffix(".json").write_text("{}")
+            base = "report_validation-kb_20261001_090000"
+            (kb / (base + ".json")).write_text("orphan")
+            (kb / (base + "_1.matching")).mkdir()
+            count = 8
+            with ProcessPoolExecutor(max_workers=4, mp_context=multiprocessing.get_context("spawn")) as pool:
+                results = list(pool.map(_render_concurrently, [root] * count, range(count)))
+            self.assertEqual(results, [0] * count)
+            self.assertEqual(old.read_text(), "old")
+            self.assertEqual(old.with_suffix(".json").read_text(), "{}")
+            self.assertEqual((kb / (base + ".json")).read_text(), "orphan")
+            self.assertEqual(list((kb / (base + "_1.matching")).iterdir()), [])
+            markers = []
+            for output in kb.glob(base + "*.html"):
+                marker = json.loads(output.with_suffix(".json").read_text())["report"]["title"]
+                self.assertIn(marker, output.read_text())
+                self.assertEqual(json.loads((output.with_suffix(".matching") / "report.json").read_text()), marker)
+                markers.append(marker)
+            self.assertCountEqual(markers, [f"task-{i}-marker" for i in range(count)])
+            self.assertFalse(list(kb.glob(".publish-*")))
 
-    def _render(self, reports: Path, source: Path, states) -> tuple[int, str, str]:
-        stdout = io.StringIO()
-        with patch.dict("os.environ", {"WITTY_REPORT_DIR": str(reports)}), \
-                patch.object(render_report, "report_states", states), \
-                redirect_stdout(stdout), \
-                patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            code = render_report.main([str(source)])
-        return code, stdout.getvalue(), stderr.getvalue()
+    def test_explicit_output_refuses_overwrite_even_without_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            source = Path(tmp, "draft.json")
+            source.write_text(json.dumps(report_data()))
+            output = Path(tmp, "report.html")
+            output.write_text("old")
+            self.assertEqual(render_report.main([str(source), str(output), "--no-sidecar"]), 5)
+            self.assertEqual(output.read_text(), "old")
 
-    def test_unconfirmed_old_report_is_removed(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-            states = {self.OLD: {"review_status": "unconfirmed", "case_count": 0}}
+    def test_html_commit_failure_rolls_back_both_companions(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            source = Path(tmp, "draft.json")
+            source.write_text(json.dumps(report_data()))
+            source.with_suffix(".matching").mkdir()
+            output = Path(tmp, "report.html")
+            rename = Path.rename
 
-            code, stdout, _ = self._render(reports, source, lambda slug: states)
+            def fail_on_html(path, target):
+                if target == output:
+                    self.assertTrue(target.with_suffix(".json").is_file())
+                    self.assertTrue(target.with_suffix(".matching").is_dir())
+                    raise OSError("commit failed")
+                return rename(path, target)
 
-            self.assertEqual(code, 0)
-            self.assertIn("清理旧报告 1 份", stdout)
-            self.assertFalse((kb / f"{self.OLD}.html").exists())
-            self.assertFalse((kb / f"{self.OLD}.json").exists())
-            self.assertEqual(len(list(kb.glob("*.html"))), 1)
+            with patch.object(Path, "rename", fail_on_html):
+                self.assertEqual(render_report.main([str(source), str(output)]), 5)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["draft.json", "draft.matching"])
 
-    def test_confirmed_old_report_is_kept(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-            states = {self.OLD: {"review_status": "confirmed", "case_count": 0}}
-
-            code, stdout, _ = self._render(reports, source, lambda slug: states)
-
-            self.assertEqual(code, 0)
-            self.assertIn("保留旧报告 1 份", stdout)
-            self.assertIn("已确认", stdout)
-            self.assertTrue((kb / f"{self.OLD}.html").exists())
-            self.assertTrue((kb / f"{self.OLD}.json").exists())
-            self.assertEqual(len(list(kb.glob("*.html"))), 2)
-
-    def test_old_report_with_bound_case_is_kept(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-            states = {self.OLD: {"review_status": "unconfirmed", "case_count": 1}}
-
-            code, stdout, _ = self._render(reports, source, lambda slug: states)
-
-            self.assertEqual(code, 0)
-            self.assertIn("已绑定确认案例", stdout)
-            self.assertTrue((kb / f"{self.OLD}.html").exists())
-            self.assertTrue((kb / f"{self.OLD}.json").exists())
-
-    def test_cleanup_is_skipped_when_state_is_unavailable(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports, kb, source = self._workspace(Path(temp))
-
-            def unavailable(_slug):
-                raise render_report.CleanupStateUnavailable("WITTY_API_BASE 未设置")
-
-            code, stdout, stderr = self._render(reports, source, unavailable)
-
-            self.assertEqual(code, 0)
-            self.assertIn("保留旧报告 1 份", stdout)
-            self.assertIn("未清理旧报告", stderr)
-            self.assertTrue((kb / f"{self.OLD}.html").exists())
-            self.assertTrue((kb / f"{self.OLD}.json").exists())
+    def test_companion_copy_failure_does_not_publish_partial_files(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            source = Path(tmp, "draft.json")
+            source.write_text(json.dumps(report_data()))
+            source.with_suffix(".matching").mkdir()
+            with patch.object(render_report.shutil, "copytree", side_effect=OSError("copy failed")):
+                self.assertEqual(render_report.main([str(source), str(Path(tmp, "report.html"))]), 5)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["draft.json", "draft.matching"])
 
 
 if __name__ == "__main__":

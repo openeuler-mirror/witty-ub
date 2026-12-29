@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -916,7 +917,9 @@ async def test_reconcile_ignores_deleted_remote_tombstones(monkeypatch):
         observed.append(rag_doc_id)
 
     def rag_targets():
-        return None, "kb"
+        return SimpleNamespace(health_check=AsyncMock(return_value=True)), "kb"
+
+    monkeypatch.setattr(PhenomenonIndexPGManager, "revive_failed_cards", AsyncMock(return_value=0))
 
     async def remote_docs(_client, _kb_id):
         return [
@@ -1011,7 +1014,9 @@ async def test_reconcile_retires_mappings_left_in_a_previous_kb(monkeypatch):
         return None
 
     def rag_targets():
-        return None, "kb"
+        return SimpleNamespace(health_check=AsyncMock(return_value=True)), "kb"
+
+    monkeypatch.setattr(PhenomenonIndexPGManager, "revive_failed_cards", AsyncMock(return_value=0))
 
     async def remote_docs(_client, _kb_id):
         return [{"id": "kept-doc", "name": "phenomenon_kept.txt", "status": "existed"}]

@@ -17,7 +17,7 @@
 
 ## 使用流程
 
-1. KVCache 运行 `scripts/prepare_report.py <kb_id> <工作目录>`，按终端证据摘要分诊，保留完整快照供下钻。BRPC 沿用批次诊断流程。
+1. KVCache 运行 `scripts/prepare_report.py <kb_id>`，使用首行返回的独立工作目录（仅续跑时追加该目录作为参数），按终端证据摘要分诊，保留完整快照供下钻。BRPC 用 `mktemp -d` 为每个任务分配目录，沿用批次诊断流程。
 2. 用 `render_report.py --spec observations,explanation,top,incident_summary,root_cause,propagation,solution,statistics` 一次取字段。使用相邻 experience-skill 的 `search.sh --query "<现场症状>"` 获取经验文档路径。
 3. 为各故障写观测、归因桶和 trace 引用。运行 `generate_report.py draft.json labelled.json --observations observations.json --labels-only --api-base <后端地址>`，有原始日志时传 `--log-dir`。已有完整草稿时省略 `--observations`。
 4. 定界后按故障 ID 写一次 explanation.json。用 `render_report.py labelled.json --explanation explanation.json --validate-only` 校验，同一输入以 `--check-sections` 渲染 HTML 和完整 JSON 侧车。

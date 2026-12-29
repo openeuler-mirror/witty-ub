@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from tempfile import mkdtemp
 import time
 from urllib.parse import quote
 from uuid import uuid4
@@ -296,7 +297,8 @@ def api_time(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kb_id")
-    parser.add_argument("work_dir", type=Path)
+    parser.add_argument("work_dir", type=Path, nargs="?",
+                        help="省略时为新任务创建独立临时目录；仅在续跑或已分配独立目录时指定")
     parser.add_argument("--api-base", default=os.environ.get("WITTY_API_BASE", "http://127.0.0.1:9772"))
     parser.add_argument("--log-id")
     parser.add_argument("--operation", choices=("GET", "SET"))
@@ -307,10 +309,11 @@ def main(argv=None):
         parser.error("kb_id 须使用 /log_kb/list 返回的 id（1～64 位字母、数字、下划线或连字符，以字母或数字开头）")
     if args.start_time and args.end_time and args.start_time >= args.end_time:
         parser.error("开始时间须早于结束时间")
-    directory = args.work_dir
     identity = {k: v for k, v in vars(args).items() if k != "work_dir"}
     try:
+        directory = args.work_dir or Path(mkdtemp(prefix="witty-report-"))
         directory.mkdir(parents=True, exist_ok=True)
+        print(f"工作目录 {directory.resolve()}", flush=True)
         with (directory / ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             manifest = directory / "scope.json"
