@@ -632,12 +632,30 @@ def _compat_propagation(p):
     return p
 
 
+SOLUTION_FIELDS = ("short_term", "long_term", "verification")
+
+
+def _check_solution_fields(solution, path, errors):
+    if not isinstance(solution, dict):
+        return
+    for field in SOLUTION_FIELDS:
+        value = solution.get(field)
+        if value is not None and not isinstance(value, list):
+            errors.append(f"{path}.{field}: 必须是数组")
+
+
 def _compat_solution(s):
     """旧结构 {steps[{step,action,expected,risk}], conclusion} →
     契约结构 {short_term[], long_term[], verification[]}（每项为渲染文本）。"""
     if not isinstance(s, dict) or not s:
         return s
-    if not (s.get("short_term") or s.get("long_term") or s.get("verification")):
+    # 单条措施可能是整段文本，保留内部标点和空格，避免模板逐字符遍历。
+    for field in SOLUTION_FIELDS:
+        value = s.get(field)
+        if isinstance(value, str):
+            text = value.strip()
+            s[field] = [text] if text else []
+    if not any(s.get(field) for field in SOLUTION_FIELDS):
         texts = []
         for st in s.get("steps") or []:
             if not isinstance(st, dict):
@@ -856,6 +874,7 @@ def validate(data) -> tuple[list[str], list[str]]:
                     "（需 chain[]{label,detail,...} / 旧字段 chain[]{component,action,result} 至少一项有效）"
                 )
         sol = data.get("solution")
+        _check_solution_fields(sol, "solution", errors)
         if isinstance(sol, dict) and sol:
             if not (
                 sol.get("short_term") or sol.get("long_term") or sol.get("verification")
@@ -933,6 +952,7 @@ def validate(data) -> tuple[list[str], list[str]]:
                         f"{p}.propagation: 提供了对象但未命中契约字段"
                         "（需 chain[]{label,detail,...}）"
                     )
+            _check_solution_fields(f.get("solution"), f"{p}.solution", errors)
             kms = f.get("knowledge_matches")
             if isinstance(kms, list):
                 for j, km in enumerate(kms):

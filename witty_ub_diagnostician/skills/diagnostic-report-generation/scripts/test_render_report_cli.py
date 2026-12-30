@@ -237,6 +237,49 @@ class RenderReportCliTest(unittest.TestCase):
         self.assertNotIn("当前无建议的处置措施", section)
         self.assertEqual(render_report.section_names(data)[3], "04 综合处置计划")
 
+    def test_solution_strings_render_as_single_items_and_feed_action_plan(self):
+        short = "恢复目标 Worker 并确认路由刷新；对 39 状态对象先查询发布结果。"
+        long = "四个窗口（19:04/19:13/19:21/19:29，约 8 分钟间隔）呈近似周期分布。"
+        for flat in (True, False):
+            with self.subTest(flat=flat):
+                data = report_data()
+                if flat:
+                    data["conclusion"] = data.pop("faults")[0]["conclusion"]
+                    target = data
+                else:
+                    target = data["faults"][0]
+                target["solution"] = {"short_term": f" {short} ", "long_term": long,
+                                      "verification": "复测 Worker"}
+                render_report.normalize_compat(data)
+                self.assertEqual(render_report.validate(data)[0], [])
+                html = render_report.render_report_html(data, render_report.DEFAULT_TEMPLATE, Path("source.json"))
+                for group, text in (("short-term", short), ("long-term", long), ("verify", "复测 Worker")):
+                    section = html.split(f'class="solution-group {group}"', 1)[1].split("</ul>", 1)[0]
+                    self.assertEqual(section.count("<li>"), 1)
+                    self.assertIn(f"<li>{text}</li>", section)
+                for text in (short, long):
+                    self.assertIn(f'class="ap-action">{text}</td>', html)
+
+    def test_blank_solution_strings_allow_legacy_fallback(self):
+        solution = {"short_term": "  ", "long_term": "", "verification": " ",
+                    "steps": [{"action": "检查日志"}], "conclusion": "复测"}
+        render_report._compat_solution(solution)
+        self.assertEqual(solution["short_term"], ["检查日志"])
+        self.assertEqual(solution["long_term"], [])
+        self.assertEqual(solution["verification"], ["复测"])
+
+    def test_invalid_solution_fields_report_paths(self):
+        data = report_data()
+        fault = data["faults"][0]
+        fault["solution"] = {"short_term": 1, "long_term": {"action": "检查"}, "verification": True}
+        for path in ("faults[0].solution", "solution"):
+            render_report.normalize_compat(data)
+            errors, _ = render_report.validate(data)
+            for field in ("short_term", "long_term", "verification"):
+                self.assertIn(f"{path}.{field}: 必须是数组", errors)
+            if "faults" in data:
+                data.update(data.pop("faults")[0])
+
     def test_flat_report_without_plan_uses_legacy_solution_steps(self):
         data = report_data()
         data["conclusion"] = data.pop("faults")[0]["conclusion"]
