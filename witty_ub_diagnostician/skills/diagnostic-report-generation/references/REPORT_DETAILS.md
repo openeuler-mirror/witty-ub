@@ -25,12 +25,24 @@
 > `confirmed_root_cause` 至少一项有效；`propagation` 提供对象时 `chain[]` 每节点至少
 > 有 `label`；`solution` 提供对象时 `short_term/long_term/verification` 至少一项非空；
 > `knowledge_matches[]` 每项至少含 `id` 与 `match_logic/symptom/root_cause` 之一。
-> 校验与渲染前都会执行 `normalize_compat` 就地转换，保证两者对同一份数据口径一致。
+> 生成新报告时，`key_findings`、`impact_scope`、措施、验证方法和 `fault_ids` 即使只有一条也用文本数组。
+> `excluded`、`confirmed`、`simplified` 和 `need_independent_fix` 使用 JSON 布尔值。排除依据写在 `evidence`。
+>
+> 旧版数据经 `normalize_compat` 处理后，校验、渲染和 HTML 自检共用 `report_view.py` 的展示规则。
+> 展示转换不写回侧车。整段方案保留原文，未标明期限时不推断短期或长期。
+> 无法确定结构的推理链、传播节点和错误关联按 JSON 路径报错。内置模板在正式发布前自动自检。
 
 > 自动附加字段：`render_report.py` 在渲染/落盘前会调用
 > `POST /log_failure_event_result/log_semantic_profile`（需 `WITTY_API_BASE` + `kb_id`/`kb_name`）
 > 把「日志语义错误码轮廓」写入 `basic_info.log_semantic_profile`。该字段随文档持久化，报告确认
 > 建案时自动进入案例库，并在案例检索的「日志语义码次级通道」中作为排序信号使用；Agent 无需手工填写。
+
+### 历史报告宽松导入
+
+新报告照常执行严格校验。旧报告以 `--allow-incomplete` 导入时，渲染器保留原有质量提示，
+在展示副本中兼容旧版字段。带统计口径的百分比同时显示数值和原文；仅有分数、次数或
+“无法计算”等说明时仅展示原文，不据此绘制占比。时间热点说明按时间显示，旧工作流的
+`action` / `name`、`detail` 分别补充缺失的标题和结果。展示内容不会写回报告 JSON。
 
 ### 多故障分诊（先分诊，再分配诊断深度）
 

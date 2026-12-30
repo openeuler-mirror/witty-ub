@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager, ExitStack
 from decimal import Decimal, ROUND_HALF_UP
 import fcntl
@@ -54,6 +54,7 @@ from fault_classification import (
     update_incident_classification,
 )
 from latency_features import validate_features
+from report_view import SOLUTION_FIELDS, build_report_view, prepare_legacy_view
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE = SKILL_DIR / "templates" / "report.html"
@@ -279,19 +280,22 @@ def _plan_actions(data, warnings=None):
 
 
 def _visible_actions(data):
-    """优先采用事件级计划，无有效计划时按短期、长期汇总逐故障措施。"""
+    """优先采用事件级计划，否则依次汇总短期、长期及未分类的逐故障措施。"""
     actions = _plan_actions(data)
     if actions:
         return actions
 
     faults = data.get("faults") or [{"id": "F01", "solution": data.get("solution")}]
     merged = {}
-    for field, term in (("short_term", "短期"), ("long_term", "长期")):
+    for field, term in (("short_term", "短期"), ("long_term", "长期"), (None, "未分类")):
         for fault in faults:
             solution = fault.get("solution") if isinstance(fault, dict) else None
-            if not isinstance(solution, dict):
+            if isinstance(solution, str) and field is None:
+                items = [solution]
+            elif isinstance(solution, dict):
+                items = solution.get(field)
+            else:
                 continue
-            items = solution.get(field)
             if not isinstance(items, list):
                 continue
             for item in items:
@@ -571,6 +575,11 @@ def _compat_conclusion(c, matched_class=None):
     return c
 
 
+def _legacy_rows(value):
+    # 兼容转换先于正式校验，非法类型留给展示契约按路径报错。
+    return value if isinstance(value, list) else []
+
+
 def _compat_root_cause(rc):
     """旧结构 {primary, hypotheses[], reasoning} → 契约结构
     {reasoning_chain[], confirmed_root_cause, supporting_knowledge}。"""
@@ -578,10 +587,10 @@ def _compat_root_cause(rc):
         return rc
     if not (
         any(isinstance(s, dict) and s.get("step_label") and s.get("title")
-            for s in rc.get("reasoning_chain") or [])
+            for s in _legacy_rows(rc.get("reasoning_chain")))
         or rc.get("confirmed_root_cause")
     ):
-        hypotheses = rc.get("hypotheses") or []
+        hypotheses = _legacy_rows(rc.get("hypotheses"))
         steps = []
         for i, h in enumerate(hypotheses, 1):
             if not isinstance(h, dict):
@@ -609,7 +618,7 @@ def _compat_propagation(p):
     契约结构 {chain[{label,detail}], impact_scope[]}。"""
     if not isinstance(p, dict) or not p:
         return p
-    chain = p.get("chain") or []
+    chain = _legacy_rows(p.get("chain"))
     if not any(isinstance(n, dict) and n.get("label") for n in chain):
         nodes = []
         for n in chain:
@@ -637,9 +646,15 @@ def _compat_solution(s):
     契约结构 {short_term[], long_term[], verification[]}（每项为渲染文本）。"""
     if not isinstance(s, dict) or not s:
         return s
-    if not (s.get("short_term") or s.get("long_term") or s.get("verification")):
+    # 单条措施可能是整段文本，保留内部标点和空格，避免模板逐字符遍历。
+    for field in SOLUTION_FIELDS:
+        value = s.get(field)
+        if isinstance(value, str):
+            text = value.strip()
+            s[field] = [text] if text else []
+    if not any(s.get(field) for field in SOLUTION_FIELDS):
         texts = []
-        for st in s.get("steps") or []:
+        for st in _legacy_rows(s.get("steps")):
             if not isinstance(st, dict):
                 continue
             action = st.get("action")
@@ -677,7 +692,7 @@ def _compat_latency(lat):
         return lat
     # AVG/P99.99 卡片不信任模型手写的展示文本：直接用保存的接口原值，按
     # App.vue formatLatencyTooltipValue 的规则生成，保证报告和趋势图 tooltip 一致。
-    for metric in lat.get("metrics") or []:
+    for metric in _legacy_rows(lat.get("metrics")):
         if not isinstance(metric, dict):
             continue
         source = metric.get("source")
@@ -694,7 +709,7 @@ def _compat_latency(lat):
             )
             if display_value is not None:
                 metric["value"] = display_value
-    for st in lat.get("stages") or []:
+    for st in _legacy_rows(lat.get("stages")):
         if not isinstance(st, dict):
             continue
         if "p99" not in st:
@@ -717,7 +732,7 @@ def normalize_compat(data):
     保证校验与渲染对同一份数据口径一致。
     """
     if not isinstance(data, dict):
-        return data
+        raise Fatal("数据根节点必须是 JSON 对象")
     _normalize_confidences(data)
     targets = [data]
     faults = data.get("faults")
@@ -725,8 +740,10 @@ def normalize_compat(data):
         targets.extend(f for f in faults if isinstance(f, dict))
     for target in targets:
         if isinstance(target.get("conclusion"), dict):
-            decision = (target.get("label_matching") or {}).get("decision") or {}
-            conclusion = _compat_conclusion(target["conclusion"], decision.get("label"))
+            matching = target.get("label_matching")
+            decision = matching.get("decision") if isinstance(matching, dict) else None
+            label = decision.get("label") if isinstance(decision, dict) else None
+            conclusion = _compat_conclusion(target["conclusion"], label)
             if target is not data or not faults:
                 # 旧报告的逐故障指标仅在读取时迁移，保留结论中的零值。
                 confidence = target.pop("confidence", None)
@@ -782,6 +799,30 @@ def _check_experience_refs(refs, errors):
             errors.append(f"{path}.conflict_detail: 冲突时须说明取舍")
 
 
+def _check_fault_details(fault, path, errors, warnings):
+    """扁平报告与 faults[] 使用相同的逐故障校验，嵌套字段类型已由展示契约检查。"""
+    prefix = f"{path}." if path else ""
+    _check_conclusion(prefix + "conclusion", fault.get("conclusion"), errors)
+    _check_fixed_label(path or "report", fault, errors)
+    _check_evidence_traces(prefix + "evidence_traces", fault.get("evidence_traces"), errors, warnings)
+    _check_latency(prefix + "latency", fault.get("latency"), errors)
+    errors.extend(f"{prefix}error: {message}" for message in validate_error(fault.get("error")))
+
+    rc = fault.get("root_cause")
+    if rc and not (rc.get("reasoning_chain") or rc.get("confirmed_root_cause")):
+        errors.append(f"{prefix}root_cause: 需要 reasoning_chain[] 或 confirmed_root_cause")
+    propagation = fault.get("propagation")
+    if propagation and not propagation.get("chain"):
+        errors.append(f"{prefix}propagation.chain: 需要至少一个含 label 的传播节点")
+    for index, match in enumerate(fault.get("knowledge_matches") or []):
+        location = f"{prefix}knowledge_matches[{index}]"
+        if not match.get("id"):
+            errors.append(f"{location}.id: 缺少知识库匹配 ID")
+        _check_knowledge_case(location, match, fault, errors)
+        if not any(match.get(k) for k in ("match_logic", "symptom", "root_cause")):
+            errors.append(f"{location}: 需要 match_logic / symptom / root_cause 至少一项")
+
+
 def validate(data) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -790,6 +831,7 @@ def validate(data) -> tuple[list[str], list[str]]:
         raise Fatal("数据根节点必须是 JSON 对象", "检查 JSON 最外层是否为 { }")
 
     _check_confidences(data, "", errors)
+    data = build_report_view(data, errors)
     _check_experience_refs(data.get("experience_refs", []), errors)
     _plan_actions(data, warnings)
 
@@ -822,65 +864,7 @@ def validate(data) -> tuple[list[str], list[str]]:
     if faults is None:
         if not isinstance(data.get("conclusion"), dict):
             errors.append("faults / conclusion: 二者必须至少提供一个（单故障可用扁平 conclusion）")
-        else:
-            _check_conclusion("conclusion", data["conclusion"], errors)
-            _check_fixed_label('report', data, errors)
-            _check_evidence_traces("evidence_traces", data.get("evidence_traces"), errors, warnings)
-        _check_latency("latency", data.get("latency"), errors)
-        errors.extend(f"error: {message}" for message in validate_error(data.get("error")))
-        # 扁平单故障路径与 faults[] 分支同等校验根因/传播链/方案/知识库契约，
-        # 避免字段结构错误时渲染出空白区块（兼容结构由 normalize_compat 兜底转换）。
-        rc = data.get("root_cause")
-        if isinstance(rc, dict) and rc:
-            if not (
-                any(isinstance(s, dict) and s.get("step_label") and s.get("title")
-                    for s in rc.get("reasoning_chain") or [])
-                or rc.get("confirmed_root_cause")
-                or rc.get("primary")
-                or any(isinstance(h, dict) and h.get("cause")
-                       for h in rc.get("hypotheses") or [])
-            ):
-                errors.append(
-                    "root_cause: 提供了对象但未命中契约字段"
-                    "（需 reasoning_chain[]{step_label,title,...} / confirmed_root_cause"
-                    " / 旧字段 primary|hypotheses 至少一项有效）"
-                )
-        prop = data.get("propagation")
-        if isinstance(prop, dict) and prop:
-            if not any(
-                (isinstance(n, dict) and (n.get("label") or n.get("component") or n.get("action")))
-                for n in prop.get("chain") or []
-            ):
-                errors.append(
-                    "propagation: 提供了对象但未命中契约字段"
-                    "（需 chain[]{label,detail,...} / 旧字段 chain[]{component,action,result} 至少一项有效）"
-                )
-        sol = data.get("solution")
-        if isinstance(sol, dict) and sol:
-            if not (
-                sol.get("short_term") or sol.get("long_term") or sol.get("verification")
-                or any(isinstance(st, dict) and st.get("action")
-                       for st in sol.get("steps") or [])
-            ):
-                errors.append(
-                    "solution: 提供了对象但未命中契约字段"
-                    "（需 short_term[]/long_term[]/verification[] / 旧字段 steps[]{action,...} 至少一项有效）"
-                )
-        kms = data.get("knowledge_matches")
-        if isinstance(kms, list):
-            for j, km in enumerate(kms):
-                if not isinstance(km, dict):
-                    errors.append(f"knowledge_matches[{j}]: 必须是对象")
-                    continue
-                if not km.get("id"):
-                    errors.append(f"knowledge_matches[{j}].id: 缺少知识库匹配 ID")
-                _check_knowledge_case(f"knowledge_matches[{j}]", km, data, errors)
-                if not (km.get("match_logic") or km.get("symptom") or km.get("root_cause")
-                        or km.get("title") or km.get("summary")):
-                    errors.append(
-                        f"knowledge_matches[{j}]: 缺少可渲染内容"
-                        "（需 match_logic / symptom / root_cause / 旧字段 title|summary 至少一项）"
-                    )
+        _check_fault_details(data, "", errors, warnings)
     elif not isinstance(faults, list) or not faults:
         errors.append("faults: 必须是至少含 1 个故障的数组")
     else:
@@ -888,9 +872,6 @@ def validate(data) -> tuple[list[str], list[str]]:
         primary_cnt = 0
         for i, f in enumerate(faults):
             p = f"faults[{i}]"
-            if not isinstance(f, dict):
-                errors.append(f"{p}: 必须是对象")
-                continue
             if not f.get("id"):
                 errors.append(f"{p}.id: 缺少故障编号（如 F01）")
             elif f["id"] in seen:
@@ -901,8 +882,7 @@ def validate(data) -> tuple[list[str], list[str]]:
                 errors.append(f"{p}.title: 缺少故障名称")
             if not isinstance(f.get("conclusion"), dict):
                 errors.append(f"{p}.conclusion: 必填对象（一句话结论/故障域/影响面）")
-            _check_conclusion(f"{p}.conclusion", f.get("conclusion"), errors)
-            _check_fixed_label(p, f, errors)
+            _check_fault_details(f, p, errors, warnings)
             _check_enum(f"{p}.role", f.get("role"), ROLE_ENUM, errors)
             _check_enum(f"{p}.status", f.get("status"), STATUS_ENUM, errors)
             _check_enum(f"{p}.severity", f.get("severity"), SEVERITY_ENUM, errors)
@@ -912,42 +892,6 @@ def validate(data) -> tuple[list[str], list[str]]:
                 warnings.append(f"{p}.category: 多故障建议填 error|latency|mixed（档案头标签）")
             if f.get("role") == "primary":
                 primary_cnt += 1
-            _check_evidence_traces(f"{p}.evidence_traces", f.get("evidence_traces"), errors, warnings)
-            _check_latency(f"{p}.latency", f.get("latency"), errors)
-            rc = f.get("root_cause")
-            if isinstance(rc, dict) and rc:
-                if not (
-                    any(isinstance(s, dict) and s.get("step_label") and s.get("title")
-                        for s in rc.get("reasoning_chain") or [])
-                    or rc.get("confirmed_root_cause")
-                ):
-                    errors.append(
-                        f"{p}.root_cause: 提供了对象但未命中契约字段"
-                        "（需 reasoning_chain[]{step_label,title,...} / confirmed_root_cause 至少一项有效）"
-                    )
-            prop = f.get("propagation")
-            if isinstance(prop, dict) and prop:
-                if not any(isinstance(n, dict) and n.get("label")
-                           for n in prop.get("chain") or []):
-                    errors.append(
-                        f"{p}.propagation: 提供了对象但未命中契约字段"
-                        "（需 chain[]{label,detail,...}）"
-                    )
-            kms = f.get("knowledge_matches")
-            if isinstance(kms, list):
-                for j, km in enumerate(kms):
-                    if not isinstance(km, dict):
-                        errors.append(f"{p}.knowledge_matches[{j}]: 必须是对象")
-                        continue
-                    if not km.get("id"):
-                        errors.append(f"{p}.knowledge_matches[{j}].id: 缺少知识库匹配 ID")
-                    _check_knowledge_case(f"{p}.knowledge_matches[{j}]", km, f, errors)
-                    if not (km.get("match_logic") or km.get("symptom") or km.get("root_cause")):
-                        errors.append(
-                            f"{p}.knowledge_matches[{j}]: 缺少可渲染内容"
-                            "（需 match_logic / symptom / root_cause 至少一项）"
-                        )
-            errors.extend(f"{p}.error: {message}" for message in validate_error(f.get("error")))
             if f.get("category") in ("error", "mixed") and not f.get("simplified") and not f.get("error"):
                 warnings.append(f"{p}.error: 新报告建议填写错误码构成和时间分布；无证据时省略并说明")
         if primary_cnt != 1:
@@ -964,9 +908,6 @@ def validate(data) -> tuple[list[str], list[str]]:
             else:
                 rel_type = ("causes", "common_cause", "independent", "correlated")
                 for i, rel in enumerate(data["fault_relations"]):
-                    if not isinstance(rel, dict):
-                        errors.append(f"fault_relations[{i}]: 必须是对象")
-                        continue
                     for field in ("from", "to", "type", "evidence"):
                         if not rel.get(field):
                             errors.append(f"fault_relations[{i}].{field}: 必填")
@@ -1081,6 +1022,7 @@ stage_refs.status=ok|warn|bottleneck，按证据选。可选 error_operation=GET
     "explanation": """顶层 incident_summary、faults[{id,conclusion,root_cause,propagation,solution,error?,latency?}]、fault_relations、action_plan、experience_refs，可补 basic_info 和 statistics 的缺失字段。
 每条故障必填 conclusion.one_line_conclusion，多故障另填 incident_summary.one_line_conclusion，均须为非空文本。
 逐故障影响范围和置信度只写在 conclusion 中：affected_scope_pct（百分数，不带 %）、affected_scope_desc、confidence（0~1）。
+key_findings、impact_scope、short_term、long_term、verification、fault_ids 即使单条也用文本数组；excluded、confirmed、simplified、need_independent_fix 用布尔值。
 按 labelled.json 的 ID 写各故障一次。已生成的分类、案例、证据、统计自动保留；error/latency 只需补 conclusion 等缺失字段。""",
     "top": """顶层变量（全部为 JSON 键）
 report{title,report_id,generated_at}
@@ -1130,8 +1072,8 @@ GET/SET 各一套；不关联时延阶段；旧报告可省略，扁平单故障
 来源/公式/缺失规则与输入示例：references/ERROR_FEATURES.md""",
     "root_cause": "reasoning_chain[]{step_label,title,description,evidence,excluded,confirmed},confirmed_root_cause,supporting_knowledge",
     "evidence_traces": "可选，0~5 条；trace_id(必填,逐字来自工具响应),kind(必填,latency|error),why(必填,含桶key或过滤条件),evidence_ms,client_ms,status_code,failure_mode_id,pod,host,timestamp；latency 类取 /stats/stages 归因桶 top_traces[]；缺省/[]/null 均不渲染",
-    "propagation": "chain[]{label,detail,type,transition,branches[{label,nodes[]}]},impact_scope[]",
-    "solution": "short_term[],long_term[],verification[]",
+    "propagation": "chain[]{label,detail,type,transition,branches[{label,nodes[]}]},impact_scope[]（文本数组）",
+    "solution": "short_term[],long_term[],verification[]；每项为一条完整文本，单条也用数组",
     "knowledge": "knowledge_matches[]{rank,id,stars,match_logic,symptom,root_cause,solution,adoption_class,adoption_label,phenomenon_fit,log_fit,rc_consistency,env_diff,adaptation,applicability}",
     "experience_refs": "experience_id,experience_type=SKILL|WIKI,name,source_path,keywords_matched[],search_query_used,used_in_stage,adoption_status,conflict_with_curated_knowledge,conflict_detail?,content_quoted,how_used_in_diagnosis,confidence_on_reference,confidence_reason；字段说明见 experience-skill/references/CITATION_TEMPLATE.md",
     "statistics": """stage_breakdowns[]{operation,total_p99_ms,share_bar[]{name,pct,cls},stages[]{name,p99,anomaly_rate,fail_share,status,fault,detail},conclusion}
@@ -1350,7 +1292,15 @@ def _time_hotspot_chart(statistics: dict) -> dict:
     return chart
 
 
-def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
+def _checked_view(data, allow_incomplete=False):
+    errors = []
+    view = build_report_view(data, errors)
+    if errors and not allow_incomplete:
+        raise Fatal("报告字段格式错误：" + "、".join(errors[:6]))
+    return view
+
+
+def render_report_html(data: dict, template_path: Path, data_path: Path, *, allow_incomplete=False) -> str:
     """Render validated data in memory; this function performs no writes."""
     try:
         from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -1365,6 +1315,10 @@ def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
     if not template_path.is_file():
         raise Fatal(f"模板不存在: {template_path}", "--template 指向 report.html", code=3)
 
+    notes = {}
+    if allow_incomplete:
+        data, notes = prepare_legacy_view(data)
+    data = _checked_view(data, allow_incomplete)
     env = Environment(
         loader=FileSystemLoader(str(template_path.parent)),
         autoescape=select_autoescape(["html"]),
@@ -1378,7 +1332,7 @@ def render_report_html(data: dict, template_path: Path, data_path: Path) -> str:
     env.filters["time_hotspot_chart"] = _time_hotspot_chart
     try:
         return env.get_template(template_path.name).render({
-            **data, "primary_fault": primary_fault(data), "action_plan": _visible_actions(data),
+            **data, "legacy_notes": notes, "primary_fault": primary_fault(data), "action_plan": _visible_actions(data),
         })
     except Exception as exc:  # 模板语法/结构问题：给出模板侧定位
         raise Fatal(
@@ -1392,6 +1346,9 @@ class _RenderedSections(HTMLParser):
         super().__init__()
         self.details = []
         self.markers = Counter()
+        self.groups = []
+        self.content = defaultdict(list)
+        self.capture = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -1402,27 +1359,90 @@ class _RenderedSections(HTMLParser):
                 fault = attrs.get("id")
             self.details.append(fault)
         self.markers.update((fault, name) for name in classes)
+        if tag == "div":
+            group = next((key for key in ("key-findings", "solution-group", "src-analysis")
+                          if key in classes), None)
+            if group == "solution-group":
+                group = next((key for key in ("short-term", "long-term", "verify") if key in classes), group)
+            self.groups.append(group)
+        # 仅核对直接输出纯文本的叶节点。HTMLParser 已将转义字符还原成原文。
+        name = next((key for key in ("ap-action", "pnode-label", "chain-step-title",
+                                     "node-func", "workflow-step-title", "impact-scope") if key in classes), None)
+        if tag in ("li", "p") and self.groups:
+            name = self.groups[-1]
+        if name:
+            self.capture = (tag, (fault, name), [])
+
+    def handle_data(self, text):
+        if self.capture:
+            self.capture[2].append(text)
 
     def handle_endtag(self, tag):
+        if self.capture and self.capture[0] == tag:
+            _, key, chunks = self.capture
+            value = "".join(chunks)
+            if key[1] == "impact-scope":
+                value = value.strip().removeprefix("影响范围：").strip()
+            self.content[key].append(value)
+            self.capture = None
+        if tag == "div" and self.groups:
+            self.groups.pop()
         if tag == "details" and self.details:
             self.details.pop()
 
 
-def check_rendered_sections(data, html):
+def check_rendered_sections(data, html, *, allow_incomplete=False):
+    if allow_incomplete:
+        data, _ = prepare_legacy_view(data)
+    data = _checked_view(data, allow_incomplete)
     parsed = _RenderedSections()
     parsed.feed(html)
-    count = len(_visible_actions(data))
+    parsed.close()
+
+    def compare(anchor, name, expected):
+        if parsed.content[anchor, name] != list(expected):
+            raise Fatal(f"HTML 自检发现 {anchor or 'report'}/{name} 内容或顺序不符",
+                        "核对模板输出与标准化后的字段")
+
+    actions = _visible_actions(data)
+    count = len(actions)
     if parsed.markers[None, "ap-action"] != count or parsed.markers[None, "ap-empty"] != int(count == 0):
         raise Fatal("HTML 自检发现综合处置计划内容不符", "核对处置操作行数和无措施提示")
-    expected = {(None, "experience-ref"): len(data.get("experience_refs", []))}
+    compare(None, "ap-action", (row["action"] for row in actions))
+    workflow_steps = (data.get("workflow") or {}).get("steps") or []
+    compare(None, "workflow-step-title", (step["title"] for step in workflow_steps))
+    expected = {(None, "experience-ref"): len(data.get("experience_refs") or [])}
     for fault in data.get("faults") or [data]:
         anchor = "fault-" + (str(fault["id"]) if data.get("faults") else "F01")
         expected[anchor, "fault-archive"] = 1
         expected[anchor, "lat-name"] = len((fault.get("latency") or {}).get("stages") or [])
-        if fault.get("simplified"):
+        compare(anchor, "key-findings", (fault.get("conclusion") or {}).get("key_findings") or [])
+        simplified = bool(data.get("faults") and fault.get("simplified"))
+        if not simplified or fault.get("need_independent_fix"):
+            solution = fault.get("solution") or {}
+            if isinstance(solution, str):
+                compare(anchor, "solution-group", [solution])
+            else:
+                for field, group in zip(SOLUTION_FIELDS, ("short-term", "long-term", "verify")):
+                    compare(anchor, group, solution.get(field) or [])
+        if simplified:
             continue
-        expected[anchor, "chain-step-title"] = len((fault.get("root_cause") or {}).get("reasoning_chain") or [])
-        expected[anchor, "pnode-label"] = len((fault.get("propagation") or {}).get("chain") or [])
+        steps = (fault.get("root_cause") or {}).get("reasoning_chain") or []
+        compare(anchor, "chain-step-title", (f"{s['step_label']}: {s['title']}" for s in steps))
+        labels = []
+        propagation = fault.get("propagation") or {}
+        scope = propagation.get("impact_scope")
+        compare(anchor, "impact-scope", ["；".join(scope)] if scope else [])
+        for node in propagation.get("chain") or []:
+            labels.append(node["label"])
+            for branch in node.get("branches") or []:
+                labels.extend(child["label"] for child in branch["nodes"])
+        compare(anchor, "pnode-label", labels)
+        source = fault.get("source_code") or {}
+        if source.get("call_chain"):
+            compare(anchor, "node-func", (node["function"] for node in source["call_chain"]))
+        else:
+            compare(anchor, "src-analysis", source.get("analysis") or [])
         expected[anchor, "kb-match-id"] = len(fault.get("knowledge_matches") or [])
         expected[anchor, "ev-trace-id"] = len(fault.get("evidence_traces") or [])
         breakdowns = (fault.get("error") or {}).get("breakdowns") or []
@@ -1603,6 +1623,11 @@ def main(argv=None) -> int:
     try:
         data = load_report_json(data_path)
         if args.explanation:
+            if not isinstance(data, dict) or not isinstance(data.get("faults"), list):
+                raise Fatal("解释文件需要已定界的 faults 数组")
+            for i, fault in enumerate(data["faults"]):
+                if not isinstance(fault, dict) or not isinstance(fault.get("id"), str):
+                    raise Fatal(f"faults[{i}].id: 需要有效的故障编号")
             try:
                 add_explanation(data, load_report_json(args.explanation))
             except ValueError as exc:
@@ -1653,9 +1678,10 @@ def main(argv=None) -> int:
 
     template_path = Path(args.template)
     try:
-        html = render_report_html(data, template_path, data_path)
-        if args.check_sections:
-            check_rendered_sections(data, html)
+        html = render_report_html(data, template_path, data_path, allow_incomplete=args.allow_incomplete)
+        # 正式导入同样走内置模板，自检不能依赖调用方额外传参。
+        if args.check_sections or (template_path == DEFAULT_TEMPLATE and not args.allow_incomplete):
+            check_rendered_sections(data, html, allow_incomplete=args.allow_incomplete)
         out_path, sidecar_path, companion_path = publish_report(args, data, html, data_path)
     except Fatal as exc:
         return print_fatal(exc)

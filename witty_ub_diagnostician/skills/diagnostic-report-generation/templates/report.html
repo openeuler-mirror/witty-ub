@@ -45,6 +45,7 @@
 html { -webkit-text-size-adjust: 100%; }
 .header .report-id { font-size: 12px; color: var(--gray-500); margin-top: 6px; font-family: var(--font-mono); }
 .header .generated-at { font-size: 12px; color: var(--gray-400); margin-top: 2px; }
+.legacy-notes { margin: 10px 0; padding: 8px 12px; background: var(--gray-50); color: var(--gray-700); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .info-value.code { font-family: var(--font-mono); font-size: 12px; }
 .status-badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .status-badge.ok { background: var(--success-pale); color: var(--success); }
@@ -1087,6 +1088,14 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {%- set acts = action_plan if action_plan else [] -%}
 {%- set sec_ns = namespace(n=0) -%}
 
+{% macro m_legacy_notes(entries) -%}
+{% if entries %}
+<div class="legacy-notes">
+  {% for label, detail in entries %}<div><strong>{{ label }}</strong> · {{ detail }}</div>{% endfor %}
+</div>
+{% endif %}
+{%- endmacro %}
+
 {% macro m_scope(pct, desc=none) -%}
   {%- if pct is defined and pct not in (none, '') -%}{{ pct }}%{%- else -%}{{ (desc | summary_text) or '—' }}{%- endif -%}
 {%- endmacro %}
@@ -1252,10 +1261,10 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     {% for st in lat.stages %}
     <div class="lat-row {{ st.status }}">
       <span class="lat-name">{{ st.name }}</span>
-      <span class="lat-num">{{ st.p99 or '—' }}</span>
-      <span class="lat-num">{% if st.baseline %}{{ st.baseline }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
-      <span class="lat-ratio">{% if st.ratio %}{{ st.ratio }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
-      <span class="lat-num">{% if st.share %}{{ st.share }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
+      <span class="lat-num">{{ st.p99 if st.p99 is defined and st.p99 not in (none, '') else '—' }}</span>
+      <span class="lat-num">{% if st.baseline is defined and st.baseline not in (none, '') %}{{ st.baseline }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
+      <span class="lat-ratio">{% if st.ratio is defined and st.ratio not in (none, '') %}{{ st.ratio }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
+      <span class="lat-num">{% if st.share is defined and st.share not in (none, '') %}{{ st.share }}{% else %}<span class="stage-na">—</span>{% endif %}</span>
       <span class="stage-status {{ st.status }}">
         <span class="st-dot"></span>
         {% if st.status == 'bottleneck' %}瓶颈{% elif st.status == 'warn' %}异常{% elif st.status == 'unassessed' %}待判定{% else %}正常{% endif %}
@@ -1327,6 +1336,9 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {% endmacro %}
 
 {% macro m_solution(s) %}
+    {% if s is string %}
+    <div class="solution-group"><ul><li>{{ s }}</li></ul></div>
+    {% endif %}
     {% if s.short_term %}
     <div class="solution-group short-term">
       <h4>短期措施（立即执行）</h4>
@@ -1361,7 +1373,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
 {% endmacro %}
 
 {% macro m_root_cause(rc) %}
-    {% for step in rc.reasoning_chain %}
+    {% for step in rc.reasoning_chain or [] %}
     <div class="chain-step {% if step.excluded %}excluded{% endif %}">
       <div class="chain-marker">
         <div class="chain-dot {% if step.confirmed %}confirmed{% endif %}"></div>
@@ -1376,10 +1388,12 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       </div>
     </div>
     {% endfor %}
-    {% if rc.confirmed_root_cause %}
+    {% if rc.confirmed_root_cause or rc.supporting_knowledge %}
     <div class="root-cause-card">
+      {% if rc.confirmed_root_cause %}
       <strong>确认根因：</strong>
       <span class="root-cause-value">{{ rc.confirmed_root_cause }}</span>
+      {% endif %}
       {% if rc.supporting_knowledge %}
       <div class="root-cause-support">
         知识库支撑: <span class="mono">{{ rc.supporting_knowledge }}</span>
@@ -1468,9 +1482,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     {% if p.impact_scope %}
     <div class="impact-scope">
       <strong>影响范围：</strong>
-      {% for scope in p.impact_scope %}
-      {{ scope }}{% if not loop.last %}；{% endif %}
-      {% endfor %}
+      {{ p.impact_scope | join('；') }}
     </div>
     {% endif %}
   
@@ -1540,7 +1552,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       {%- set nxt = sc.call_chain[loop.index] if not loop.last else none -%}
       {%- set cs_str = node.call_site if node.call_site else '' -%}
       {%- set cs_num = (cs_str.split(':')[-1] | int) if ((':' in cs_str) and (cs_str.split(':')[-1] | int)) else 0 -%}
-      {%- set cs_hit = (node.code | selectattr('num', 'equalto', cs_num) | first) if cs_num else none -%}
+      {%- set cs_hit = ((node.code or []) | selectattr('num', 'equalto', cs_num) | first) if cs_num else none -%}
       <div class="chain-node {{ node.role }}">
         <div class="chain-node-head">
           <span class="node-order">{{ loop.index }}</span>
@@ -1664,7 +1676,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
     {% for item in items %}
     <li>
       <span class="lg-dot" style="background:{{ palette[loop.index0 % (palette | length)] }};"></span>
-      <span class="lg-name{% if item.code or item.pod or item.host %} mono{% endif %}">{% if item.code %}{{ item.code }} {{ item.name }}{% elif item.domain %}{{ item.domain }}{% elif item.pod %}{{ item.pod }}{% if item.host %} <span class="text-gray">@{{ item.host }}</span>{% endif %}{% elif item.host %}{{ item.host }}{% endif %}</span>
+      <span class="lg-name{% if item.code or item.pod or item.host %} mono{% endif %}">{% if item.code is defined and item.code not in (none, '') %}{{ item.code }} {{ item.name }}{% elif item.domain %}{{ item.domain }}{% elif item.pod %}{{ item.pod }}{% if item.host %} <span class="text-gray">@{{ item.host }}</span>{% endif %}{% elif item.host %}{{ item.host }}{% endif %}</span>
       {% if item.fault %}<span class="fault-tag-sm">{{ item.fault }}</span>{% endif %}
       {% if item.pct is defined and item.pct is not none %}<span class="lg-pct">{{ item.pct }}%</span>{% endif %}
     </li>
@@ -1716,12 +1728,16 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       <div class="info-item">
         <span class="info-label">任务状态</span>
         <span class="info-value">
-          {% if basic_info.parse_ok %}
+          {% if basic_info.parse_ok is none and legacy_notes.overview %}
+          <span class="status-badge warn">解析状态未明确</span>
+          {% elif basic_info.parse_ok %}
           <span class="status-badge ok">解析完成</span>
           {% else %}
           <span class="status-badge warn">解析异常</span>
           {% endif %}
-          {% if basic_info.diagnosis_ok %}
+          {% if basic_info.diagnosis_ok is none and legacy_notes.overview %}
+          <span class="status-badge warn">诊断状态未明确</span>
+          {% elif basic_info.diagnosis_ok %}
           <span class="status-badge ok">诊断完成</span>
           {% else %}
           <span class="status-badge warn">诊断未完成</span>
@@ -1729,6 +1745,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
         </span>
       </div>
     </div>
+    {{ m_legacy_notes(legacy_notes.overview) }}
   </div>
 </div>
 
@@ -1872,13 +1889,13 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
         <div class="stage-thead">
           <span>阶段</span><span class="stage-num">P99 时延</span><span class="stage-num">时延异常率</span><span class="stage-num">失败占比</span><span>状态</span>
         </div>
-        {% for st in sb.stages %}
+        {% for st in sb.stages or [] %}
         {% set st_role = (fault_list | selectattr('id', 'equalto', st.fault) | map(attribute='role') | first) or 'independent' %}
         <div class="stage-row {{ st.status }}">
           <span class="stage-name">{{ st.name }}{% if st.fault %} <a class="fault-id-chip sm role-{{ st_role }}" href="#fault-{{ st.fault }}">{{ st.fault }}</a>{% endif %}</span>
           <span class="stage-num">{{ st.p99 }}</span>
           <span class="stage-num">{{ st.anomaly_rate }}</span>
-          {% if st.fail_share %}<span class="stage-num">{{ st.fail_share }}</span>{% else %}<span class="stage-na">—</span>{% endif %}
+          {% if st.fail_share is defined and st.fail_share not in (none, '') %}<span class="stage-num">{{ st.fail_share }}</span>{% else %}<span class="stage-na">—</span>{% endif %}
           <span class="stage-status {{ st.status }}">
             <span class="st-dot"></span>
             {% if st.status == 'bottleneck' %}瓶颈{% elif st.status == 'warn' %}异常{% elif st.status == 'unassessed' %}待判定{% else %}正常{% endif %}
@@ -1920,6 +1937,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       {% endif %}
     </div>
     {% endif %}
+    {{ m_legacy_notes(legacy_notes.charts) }}
     {% if statistics.time_heatmap %}
     {% set chart = statistics | time_hotspot_chart %}
     {% macro time_axis_break() -%}
@@ -1960,6 +1978,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
       </div>
     </div>
     {% endif %}
+    {{ m_legacy_notes(legacy_notes.peaks) }}
   </div>
 </div>
 
@@ -2038,6 +2057,7 @@ summary.fa-header:hover .fa-chevron { background:#e3ecfb; }
         <div class="stat-label">耗时</div>
       </div>
     </div>
+    {{ m_legacy_notes(legacy_notes.calls) }}
     {% if experience_refs %}
     <h4 class="fa-sub">经验库引用</h4>
     {% for ref in experience_refs %}
